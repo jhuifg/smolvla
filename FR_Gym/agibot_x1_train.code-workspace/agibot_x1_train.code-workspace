@@ -1,0 +1,64 @@
+{
+	"folders": [
+		{
+			"name": "agibot_x1_train",
+			"path": "../../../../agibot_x1_train"
+		},
+		{
+			"name": "agibot_x1_train-1.5",
+			"path": "../../../../桌面/agibot_x1_train-1.5"
+		},
+		{
+			"name": "agibot_x1_train-1.8",
+			"path": "../../../../桌面/agibot_x1_train-1.8"
+		},
+		{
+			"name": "agibot_x1_train-1.9-optimized",
+			"path": "../../../../桌面/agibot_x1_train-1.9-optimized"
+		},
+		{
+			"name": "agibot_x1_train-2.0",
+			"path": "../../../../桌面/agibot_x1_train-2.0"
+		},
+		{
+			"name": "agibot_x1_train-3.0",
+			"path": "../../../../桌面/agibot_x1_train-3.0"
+		},
+		{
+			"name": "agibot_x1_train-1.4",
+			"path": "../../../../桌面/agibot_x1_train-1.4"
+		},
+		{
+			"name": "agibot_x1_train-2.0.1",
+			"path": "../../../../桌面/agibot_x1_train-2.0.1"
+		},
+		{
+			"name": "agibot_x1_train-1.4.1",
+			"path": "../../../../桌面/agibot_x1_train-1.4.1"
+		},
+		{
+			"name": "agibot_x1_train-1.4.2",
+			"path": "../../../../桌面/agibot_x1_train-1.4.2"
+		},
+		{
+			"name": "FR5_Reinforcement-learning-PPO",
+			"path": "../../../FR5_Reinforcement-learning-PPO"
+		},
+		{
+			"name": "FR5_Reinforcement-learning-SAC",
+			"path": "../../../FR5_Reinforcement-learning-SAC"
+		},
+		{
+			"name": "FR5_Reinforcement-learning-TD3",
+			"path": "../../../FR5_Reinforcement-learning-TD3"
+		},
+		{
+			"name": "dynamic-grasp",
+			"path": "../../../dynamic-grasp"
+		},
+		{
+			"path": "../.."
+		}
+	],
+	"settings": {}
+}

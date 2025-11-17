@@ -1,0 +1,4 @@
+python3 FR_Gym/scripts/gripper_open_close_check.py --dwell-steps 120 --step-delay 0.01
+/home/mortal/anaconda/yes/envs/RL/bin/python FR_Gym/visualize_gripper_center.py --gui --update-interval 0.2
+
+python manual_joint_control.py --gui

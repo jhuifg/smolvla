@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Interactively control the FR5 arm joints and gripper angles.
+
+This utility launches a minimal PyBullet scene that contains only the FR5
+manipulator (loaded from ``fr303_with_gripper.urdf``). You can either provide
+explicit joint targets via command-line arguments or, when running with the GUI,
+use on-screen sliders to tweak every arm joint and the gripper fingers in real
+time.
+
+Examples
+--------
+Launch with GUI sliders (default)::
+
+    python manual_joint_control.py --gui
+
+Set specific joint angles (degrees) without sliders and hold the pose for 5s::
+
+    python manual_joint_control.py --no-sliders --arm -90 0 45 0 0 0 --gripper 15 --hold-time 5
+
+Provide joint targets in radians::
+
+    python manual_joint_control.py --units rad --arm 0 0.5 -1.2 0.3 0.0 0.0 --gripper 0.02
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import time
+from dataclasses import dataclass
+from typing import Dict, Iterable, List, Sequence, Tuple
+
+import numpy as np
+import pybullet as p
+import pybullet_data
+
+# ---------------------------------------------------------------------------
+# Project-wide constants
+# ---------------------------------------------------------------------------
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+URDF_PATH = os.path.join(
+    # PROJECT_ROOT, "fr5_description", "urdf", "fr5v6.urdf"
+    PROJECT_ROOT, "fr303-1", "arm_description", "urdf", "fr303_with_gripper.urdf"
+)
+
+ARM_JOINT_INDICES: Tuple[int, ...] = (1, 2, 3, 4, 5, 6)
+GRIPPER_JOINT_INDICES: Tuple[int, ...] = (8, 9)
+CONTROL_JOINT_INDICES: Tuple[int, ...] = ARM_JOINT_INDICES + GRIPPER_JOINT_INDICES
+
+PYBULLET_TIME_STEP = 1.0 / 240.0
+
+# Default forces (empirically chosen for stable holding)
+ARM_MAX_FORCE = 180.0
+GRIPPER_MAX_FORCE = 120.0
+
+# ---------------------------------------------------------------------------
+# Data containers and helpers
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class JointConfig:
+    index: int
+    name: str
+    joint_type: int
+    lower: float
+    upper: float
+    default: float
+    max_force: float
+
+
+def _resolve_joint_configs(robot_id: int) -> List[JointConfig]:
+    configs: List[JointConfig] = []
+    for joint_index in CONTROL_JOINT_INDICES:
+        info = p.getJointInfo(robot_id, joint_index)
+        name = info[1].decode("utf-8") if info[1] else f"joint_{joint_index}"
+        joint_type = info[2]
+        lower, upper = float(info[8]), float(info[9])
+        if lower > upper:
+            # Unlimited joints report lower > upper. Fall back to sane defaults.
+            if joint_type == p.JOINT_REVOLUTE:
+                lower, upper = -np.pi, np.pi
+            elif joint_type == p.JOINT_PRISMATIC:
+                span = 0.05
+                lower, upper = -span, span
+            else:
+                lower, upper = -1.0, 1.0
+        state = p.getJointState(robot_id, joint_index)
+        default = float(state[0])
+        if joint_index == 6:
+            max_force = 40.0
+        elif joint_index in ARM_JOINT_INDICES:
+            max_force = ARM_MAX_FORCE
+        else:
+            max_force = GRIPPER_MAX_FORCE
+        configs.append(
+            JointConfig(
+                index=joint_index,
+                name=name,
+                joint_type=joint_type,
+                lower=lower,
+                upper=upper,
+                default=default,
+                max_force=max_force,
+            )
+        )
+    return configs
+
+
+def _convert_value(value: float, cfg: JointConfig, units: str) -> float:
+    if cfg.joint_type == p.JOINT_REVOLUTE:
+        if units == "deg":
+            return float(np.deg2rad(value))
+        return float(value)
+    # For prismatic or other joints, the URDF already uses metres or radians.
+    return float(value)
+
+
+def _build_target_map(
+    configs: Sequence[JointConfig],
+    arm_values: Sequence[float] | None,
+    gripper_value: float | None,
+    units: str,
+) -> Dict[int, float]:
+    targets = {cfg.index: cfg.default for cfg in configs}
+    if arm_values is not None:
+        if len(arm_values) != len(ARM_JOINT_INDICES):
+            raise ValueError(
+                f"--arm expects {len(ARM_JOINT_INDICES)} values, got {len(arm_values)}"
+            )
+        for cfg, raw in zip(configs[: len(ARM_JOINT_INDICES)], arm_values):
+            targets[cfg.index] = _convert_value(raw, cfg, units)
+    if gripper_value is not None:
+        for cfg in configs[len(ARM_JOINT_INDICES) :]:
+            targets[cfg.index] = _convert_value(gripper_value, cfg, units)
+    return targets
+
+
+def _clamp_targets(
+    configs: Sequence[JointConfig], targets: Dict[int, float]
+) -> Dict[int, float]:
+    clamped: Dict[int, float] = {}
+    for cfg in configs:
+        value = targets[cfg.index]
+        clipped = float(np.clip(value, cfg.lower, cfg.upper))
+        if not np.isclose(clipped, value):
+            print(
+                f"[WARN] Target {value:.4f} for joint '{cfg.name}' exceeds limits "
+                f"[{cfg.lower:.4f}, {cfg.upper:.4f}]. Clamping to {clipped:.4f}.",
+                file=sys.stderr,
+            )
+        clamped[cfg.index] = clipped
+    return clamped
+
+
+def _apply_joint_states(robot_id: int, targets: Dict[int, float]) -> None:
+    for joint_index, angle in targets.items():
+        p.resetJointState(robot_id, joint_index, angle)
+
+
+def _apply_gripper_states(robot_id: int, targets: Dict[int, float]) -> None:
+    for joint_index in GRIPPER_JOINT_INDICES:
+        if joint_index in targets:
+            p.resetJointState(robot_id, joint_index, targets[joint_index])
+
+
+def _command_all_joints(
+    robot_id: int,
+    configs: Sequence[JointConfig],
+    targets: Dict[int, float],
+) -> None:
+    arm_configs = [cfg for cfg in configs if cfg.index in ARM_JOINT_INDICES]
+    if not arm_configs:
+        return
+    indices = [cfg.index for cfg in arm_configs]
+    positions = [targets[cfg.index] for cfg in arm_configs]
+    forces = [cfg.max_force for cfg in arm_configs]
+    _gain_map = {
+        1: 0.06,  # J1
+        2: 0.06,  # J2
+        3: 0.05,  # J3
+        4: 0.05,  # J4
+        5: 0.03,  # J5
+        6: 0.015, # J6（腕部旋转，最“软”）
+    }
+    pos_gains = [_gain_map.get(i, 0.05) for i in indices]
+    vel_gains = [1.0 for _ in indices]  # 需要 PyBullet 支持 velocityGains
+    
+    p.setJointMotorControlArray(
+        bodyUniqueId=robot_id,
+        jointIndices=indices,
+        controlMode=p.POSITION_CONTROL,
+        targetPositions=positions,
+        forces=forces,
+        positionGains=pos_gains,
+        velocityGains=vel_gains,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Main execution
+# ---------------------------------------------------------------------------
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Interactively control FR5 arm joints and gripper",
+    )
+    parser.add_argument(
+        "--gui",
+        dest="gui",
+        action="store_true",
+        help="Launch with PyBullet GUI (default).",
+    )
+    parser.add_argument(
+        "--no-gui",
+        dest="gui",
+        action="store_false",
+        help="Run in DIRECT mode without rendering.",
+    )
+    parser.set_defaults(gui=True)
+
+    parser.add_argument(
+        "--sliders",
+        dest="sliders",
+        action="store_true",
+        help="Enable user debug sliders (default when GUI is on).",
+    )
+    parser.add_argument(
+        "--no-sliders",
+        dest="sliders",
+        action="store_false",
+        help="Disable sliders and hold command-line specified joint targets.",
+    )
+    parser.set_defaults(sliders=None)
+
+    parser.add_argument(
+        "--arm",
+        nargs=len(ARM_JOINT_INDICES),
+        type=float,
+        metavar=("J1", "J2", "J3", "J4", "J5", "J6"),
+        help="Target angles for arm joints. Units controlled by --units.",
+    )
+    parser.add_argument(
+        "--gripper",
+        type=float,
+        help=(
+            "Target for both gripper joints. For prismatic grippers this is metres;"
+            " for revolute grippers the unit follows --units."
+        ),
+    )
+    parser.add_argument(
+        "--units",
+        choices=("deg", "rad"),
+        default="deg",
+        help="Interpretation of --arm/--gripper values for revolute joints (default: deg).",
+    )
+    parser.add_argument(
+        "--hold-time",
+        type=float,
+        default=5.0,
+        help="Seconds to maintain the requested pose when sliders are disabled.",
+    )
+    parser.add_argument(
+        "--time-step",
+        type=float,
+        default=PYBULLET_TIME_STEP,
+        help="Physics step size in seconds (default: 1/240).",
+    )
+    parser.add_argument(
+        "--gravity",
+        type=float,
+        default=-9.81,
+        help="Gravity along Z axis in m/s^2 (default: -9.81).",
+    )
+    args = parser.parse_args()
+    if not args.gui and args.sliders is None:
+        args.sliders = False
+    elif args.sliders is None:
+        args.sliders = True
+    return args
+
+
+def main() -> None:
+    args = parse_args()
+
+    connection_mode = p.GUI if args.gui else p.DIRECT
+    physics_id = p.connect(connection_mode)
+    if physics_id < 0:
+        raise RuntimeError("Failed to connect to PyBullet.")
+
+    try:
+        p.resetSimulation()
+
+        p.setPhysicsEngineParameter(numSolverIterations=150) 
+
+        p.setTimeStep(args.time_step)
+        p.setGravity(0.0, 0.0, float(args.gravity))
+        p.setAdditionalSearchPath(pybullet_data.getDataPath())
+
+        # Load only the FR5 manipulator (no table, no conveyor, no target objects).
+        flags = (p.URDF_USE_SELF_COLLISION |
+                 p.URDF_USE_SELF_COLLISION_EXCLUDE_ALL_PARENTS)
+        robot_id = p.loadURDF(
+            URDF_PATH,
+            useFixedBase=True,
+            basePosition=[0.0, 0.0, 0.0],
+            baseOrientation=p.getQuaternionFromEuler([0.0, 0.0, np.pi]),
+            flags=flags,
+        )
+        pairs_to_disable = [(5, 7), (4, 7)]
+        for a, b in pairs_to_disable:
+            try:
+                p.setCollisionFilterPair(robot_id, robot_id, a, b, enableCollision=0)
+            except Exception as e:
+                print(f"[WARN] setCollisionFilterPair({a},{b}) failed: {e}")
+
+        configs = _resolve_joint_configs(robot_id)
+        targets = _build_target_map(configs, args.arm, args.gripper, args.units)
+        targets = _clamp_targets(configs, targets)
+
+        targets_prev = targets.copy()
+        
+        _apply_joint_states(robot_id, targets)
+        _apply_gripper_states(robot_id, targets)
+
+        slider_controls: Dict[int, Tuple[int, int]] = {}
+        if args.gui and args.sliders:
+            for cfg in configs:
+                if cfg.joint_type == p.JOINT_REVOLUTE:
+                    lower = float(np.rad2deg(cfg.lower))
+                    upper = float(np.rad2deg(cfg.upper))
+                    default = float(np.rad2deg(targets[cfg.index]))
+                    unit = "deg"
+                    joint_type = p.JOINT_REVOLUTE
+                else:
+                    lower = cfg.lower
+                    upper = cfg.upper
+                    default = targets[cfg.index]
+                    if cfg.joint_type == p.JOINT_PRISMATIC:
+                        unit = "m"
+                        joint_type = p.JOINT_PRISMATIC
+                    else:
+                        unit = "rad"
+                        joint_type = cfg.joint_type
+                label = f"{cfg.name} (idx {cfg.index}) [{unit}]"
+                param_id = p.addUserDebugParameter(label, lower, upper, default)
+                slider_controls[cfg.index] = (param_id, joint_type)
+            print(
+                "Sliders active. Adjust values to move the robot arm. Press Ctrl+C to exit."
+            )
+        else:
+            if not (args.arm or args.gripper):
+                print(
+                    "No joint targets provided; using URDF defaults."
+                    " Use --arm/--gripper to specify angles."
+                )
+
+        steps = 0
+        max_steps = (
+            int(np.ceil(max(args.hold_time, 0.0) / args.time_step))
+            if not slider_controls
+            else None
+        )
+
+        try:
+            while True:
+                if slider_controls:
+                    for joint_index, (param_id, joint_type) in slider_controls.items():
+                        raw_value = p.readUserDebugParameter(param_id)
+                        if joint_type == p.JOINT_REVOLUTE:
+                            targets[joint_index] = float(np.deg2rad(raw_value))
+                        else:
+                            targets[joint_index] = float(raw_value)
+
+                        ALPHA = 0.15          # 平滑系数：越小越“稳”
+                        DEADBAND = 0.003      # 死区：小于这个变化就忽略（弧度）
+                        v_new = targets[joint_index]
+                        v_old = targets_prev.get(joint_index, v_new)
+                        if abs(v_new - v_old) < DEADBAND:
+                            v_filt = v_old
+                        else:
+                            v_filt = (1 - ALPHA) * v_old + ALPHA * v_new
+                        targets[joint_index] = v_filt
+
+                _apply_gripper_states(robot_id, targets)
+                _command_all_joints(robot_id, configs, targets)
+                p.stepSimulation()
+
+                contacts = p.getContactPoints(robot_id, robot_id)
+                hot = {(c[3], c[4]) for c in contacts if c[8] < 0.0 or c[9] > 1e-4}
+                if hot:
+                    print("Self contacts:", sorted(hot))
+
+                targets_prev = targets.copy()
+
+                if args.gui:
+                    time.sleep(args.time_step)
+                else:
+                    # Sleep a little to avoid busy waiting even in DIRECT mode.
+                    time.sleep(min(args.time_step, 0.01))
+                if max_steps is not None:
+                    steps += 1
+                    if steps >= max_steps:
+                        break
+        except KeyboardInterrupt:
+            print("Interrupted by user; shutting down...", file=sys.stderr)
+    finally:
+        p.disconnect()
+
+
+if __name__ == "__main__":
+    main()

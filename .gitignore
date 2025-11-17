@@ -1,0 +1,33 @@
+# Python cache files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# ROS 2 build artifacts
+build/
+install/
+log/
+log_*/
+
+# Training outputs
+checkpoints/
+logs/
+models/
+*.pth
+*.pt
+*.onnx
+
+# Notebooks
+.ipynb_checkpoints/
+
+# IDE settings
+.vscode/
+.idea/
+
+# Miscellaneous
+.DS_Store
