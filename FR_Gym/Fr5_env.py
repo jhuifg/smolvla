@@ -1,21 +1,20 @@
-import os
-os.environ["KMP_DUPLICATE_LIB_OK"]="TRUE"
+import os                       # 导入 OS 库，用于操作环境变量、路径等
+os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"  # 允许某些 MKL / OMP 库重复加载，避免报错
 
-
-import gymnasium as gym
-import numpy as np
-from gymnasium import spaces
-from gymnasium.utils import seeding
-import pybullet as p
-import pybullet_data
-import math
-import time
-from pybullet_utils import bullet_client
-from scipy.spatial.transform import Rotation as R
-from loguru import logger
-import random
-from collections import deque
-from reward import RewardCfg, RewardShaper
+import gymnasium as gym         # Gymnasium：强化学习环境接口
+import numpy as np             # NumPy：数值计算
+from gymnasium import spaces   # spaces：定义动作/观测空间
+from gymnasium.utils import seeding  # seeding：统一随机数种子
+import pybullet as p           # PyBullet：物理仿真引擎
+import pybullet_data           # PyBullet 自带的资源路径
+import math                    # 数学库
+import time                    # 时间相关（sleep 等）
+from pybullet_utils import bullet_client  # bullet_client：支持 GUI / DIRECT 两种连接方式
+from scipy.spatial.transform import Rotation as R  # 旋转矩阵 / 四元数工具
+from loguru import logger      # loguru：日志输出
+import random                  # Python 内置随机库
+from collections import deque  # deque：高效队列，用于保存历史轨迹
+from reward import RewardCfg, RewardShaper  # 自定义奖励配置与奖励计算类
 
 # 获取项目根目录的绝对路径
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,7 +30,7 @@ class FR5_Env(gym.Env):
         seed=None,
         moving_target: bool = True,
         static_target_pos: float | None = None,
-        success_streak_threshold: int = 3,
+        success_streak_threshold: int = 3,   # 判定为“成功”时，抬起高度连续满足条件的次数
     ):
         super().__init__()
         self.np_random = None
@@ -41,15 +40,18 @@ class FR5_Env(gym.Env):
         self.Con_cube = None
         # self.last_success = False
 
-        self.moving_target = bool(moving_target)
-        self.static_target_pos = static_target_pos
+        # ---------- 目标是否运动的配置 ----------
+        self.moving_target = bool(moving_target)        # True 表示目标随传送带一起运动
+        self.static_target_pos = static_target_pos      # False 时的静态位置（可选）
 
         # 仿真步长与终止控制
         self.pyb_time_step = 1.0 / 240.0
         self.simulation_substeps = 20
-        self._cycle_completed = False
-        self.truncated = False
-        self.steps_in_cycle = 0
+
+        # 一个“传送带周期”相关的状态
+        self._cycle_completed = False       # 当前传送带上物体是否完成了一整圈
+        self.truncated = False              # 是否因为时间等原因被截断（TimeLimit）
+        self.steps_in_cycle = 0             # 当前周期内的步数计数器
 
         self.max_episode_steps = 300
 
@@ -57,46 +59,48 @@ class FR5_Env(gym.Env):
         self.reward_cfg = RewardCfg()
         step_dt = self.pyb_time_step * max(1, self.simulation_substeps)
         self.reward_shaper = RewardShaper(cfg=self.reward_cfg, dt=step_dt)
-        self.success_required_streak = max(1, int(success_streak_threshold))
-        self.success_streak = 0
+
+        # “成功”判定需要连续成功几帧
+        self.success_required_streak = max(1, int(success_streak_threshold)) 
+        self.success_streak = 0     # 当前已连续满足成功条件的帧数
 
         # 控制关节索引配置
-        self.arm_joint_indices = [1, 2, 3, 4, 5, 6]
-        self.gripper_joint_indices = [8, 9]
-        self.control_joint_indices = self.arm_joint_indices + self.gripper_joint_indices
-        self.finger_link_names = ["finger_link1", "finger_link2"]
-        self._finger_link_indices = None
+        self.arm_joint_indices = [0, 1, 2, 3, 4, 5]     # 机械臂决定控制的关节索引
+        self.gripper_joint_indices = []             # 夹爪控制的关节索引
+        self.control_joint_indices = self.arm_joint_indices.copy()        # 所有需要控制的关节索引列表
+        self.finger_link_names = []       # 夹指 link 名称，用于碰撞检测
+        self._finger_link_indices = tuple()                        # 夹指 link 索引缓存
 
         # 关节电机控制参数（单位：N 或 N·m / 位置增益）
-        self.arm_max_force = 180.0
-        self.gripper_max_force = 120.0
-        self.arm_position_gain = 0.08
-        self.gripper_position_gain = 0.6
-        self.arm_velocity_gain = 1.0
-        self.gripper_velocity_gain = 1.0
+        self.arm_max_force = 180.0                  # 机械臂关节最大力矩 / 力度
+        self.gripper_max_force = 120.0              # 夹爪关节最大力矩 / 力度
+        self.arm_position_gain = 0.08               # 机械臂位置控制增益
+        self.gripper_position_gain = 0.6            # 关节速度控制增益（用于速度限制）
+        self.arm_velocity_gain = 1.0                # 机械臂速度控制增益
+        self.gripper_velocity_gain = 1.0            # 夹爪速度控制增益
         # 夹爪最大张开/闭合速度（米/秒），用于限制单步目标变化，实现平滑动作
-        self.gripper_max_speed = 0.03
-        self._recompute_motor_control_vectors()
+        self.gripper_max_speed = 0.03                # 夹爪最大张开/闭合速度（米/秒）
+        self._recompute_motor_control_vectors()        # 预计算电机控制向量
 
 
         # 夹爪行程配置（单位：米）
-        self.gripper_min_width = 0.0
-        self.gripper_max_width = 0.04
-        self.gripper_default_width = self.gripper_min_width
-        self.gripper_open_width = self.gripper_min_width
-        self.gripper_closed_width = self.gripper_max_width
-        self.current_gripper_width = self.gripper_default_width
-        self.gripper_is_closed = False
-        self.gripper_close_distance = 0.01
+        self.gripper_min_width = 0.0                # 夹爪最小开合宽度
+        self.gripper_max_width = 0.04               # 夹爪最大开合宽度
+        self.gripper_default_width = self.gripper_min_width         # 夹爪默认开合宽度
+        self.gripper_open_width = self.gripper_min_width            # 夹爪完全张开位置
+        self.gripper_closed_width = self.gripper_max_width          # 夹爪完全闭合位置
+        self.current_gripper_width = self.gripper_default_width     # 当前夹爪开合宽度
+        self.gripper_is_closed = False                  # 夹爪当前是否处于闭合状态
+        self.gripper_close_distance = 0.01              # 原始版本中统一阈值（这里保留字段）
         # 自动闭合判定阈值：逐轴约束
-        self.gripper_close_x_threshold = 0.03   # X 方向 3cm 以内视为对齐
+        self.gripper_close_x_threshold = 0.01   # X 方向 1cm 以内视为对齐
         self.gripper_close_y_threshold = 0.01   # Y 方向 1cm 以内触发闭合
-        self.gripper_close_z_threshold = 0.03  # Z 方向 3cm 以内视为对齐
-        self.gripper_contact_ok = False
-        self.gripper_force_ok = False
-        self.hand_base_link_index = None
-        self._link_name_to_index = {}
-        self.hand_center_local_offset = np.zeros(3, dtype=np.float32)
+        self.gripper_close_z_threshold = 0.01  # Z 方向 1cm 以内视为对齐
+        self.gripper_contact_ok = False         # 标记夹指与目标接触是否“有效”（没有额外误触）
+        self.gripper_force_ok = False          # 标记夹指施加在目标上的力是否“有效”（没有过大施力导致滑落等）
+        self.hand_base_link_index = None            # 机械臂手部基座 link 索引缓存
+        self._link_name_to_index = {}           # 机械臂 link 名称到索引的映射缓存
+        self.hand_center_local_offset = np.zeros(3, dtype=np.float32)           # 夹爪中心相对于手部基座的本地偏移
 
         # 流水线运动参数
         self.conveyor_speed = 0.025  # 皮带线速度 (m/s)，可根据需要调整
@@ -106,16 +110,17 @@ class FR5_Env(gym.Env):
         self.conveyor_y = 0.5  # 流水线固定Y坐标
 
         # 真实传送带结构参数
-        self.conveyor_width = 0.18
+        self.conveyor_width = 0.18          # 皮带宽度
         self.conveyor_thickness = 0.04  # 皮带厚度
         self.conveyor_frame_height = 0.12  # 框架抬高高度
-        self.roller_radius = 0.025
-        self.roller_length = self.conveyor_width * 0.9
-        self.roller_count = 4
-        self.conveyor_length = self.conveyor_end_x - self.conveyor_start_x
-        self.belt_slat_count = 12
-        self.belt_loop_length = self.conveyor_length
-        self.steps_per_cycle = max(
+        self.roller_radius = 0.025          # 滚筒半径
+        self.roller_length = self.conveyor_width * 0.9      # 滚筒长度
+        self.roller_count = 4           # 滚筒数量
+        self.conveyor_length = self.conveyor_end_x - self.conveyor_start_x          # 传送带长度
+        self.belt_slat_count = 12           # 皮带表面视觉条带数量
+        self.belt_loop_length = self.conveyor_length            # 皮带循环长度（与传送带长度相同）
+        # 根据速度和步长计算一圈需要的步数（用于估计 steps_per_cycle）
+        self.steps_per_cycle = max(         
             1,
             int(math.ceil(
                 self.conveyor_length /
@@ -125,44 +130,43 @@ class FR5_Env(gym.Env):
 
         # 运行时状态缓存
         self.conveyor_height = self.conveyor_thickness  # 将在 init_env 中重算
-        self.roller_angle = 0.0
+        self.roller_angle = 0.0         # 滚筒当前旋转角度
         self.rollers = []
         self.roller_positions = []
         self.belt_slats = []
         self.belt_slat_offsets = []
         self.conveyor_body_ids = []
-        self.conveyor_collision = False
-        self.conveyor_contact_force = 0.0
-        self.last_conveyor_contact = None
-        self.conveyor_collision_penalty = 150.0
-        self.terminate_on_conveyor_collision = True
-        self.table_collision = False
-        self.self_collision = False
+        self.conveyor_collision = False             # 传送带碰撞状态
+        self.conveyor_contact_force = 0.0           # 与传送带碰撞时的接触力
+        self.last_conveyor_contact = None               # 上一步与传送带接触的对象 ID
+        self.conveyor_collision_penalty = 150.0         # 与传送带碰撞的惩罚值
+        self.terminate_on_conveyor_collision = True         # 是否因碰撞传送带而终止
+        self.table_collision = False                # 桌子碰撞状态
+        self.self_collision = False                 # 自身碰撞状态
 
         # 目标历史缓存配置
-        self.history_length = 5
-        self.target_velocity_limit = max(0.1, self.conveyor_speed * 2)
-        self.target_pos_history = deque([], maxlen=self.history_length)
-        self.target_vel_history = deque([], maxlen=self.history_length)
-        self.target_prev_position = None
-        self.target_velocity = np.zeros(3, dtype=np.float32)
-        self.target_lift_baseline = None
-        self.max_lift_height = 0.0
-        self.target_grasp_library = self._build_target_grasp_library()
-        self.current_target_shape = "cylinder_upright"
-        self.target_grasp_pose = self._select_target_grasp_pose(self.current_target_shape)
-        self.grasp_cid = None         
-        self.is_grasped = False
-
+        self.history_length = 5                 # 历史记录长度
+        self.target_velocity_limit = max(0.1, self.conveyor_speed * 2)          # 目标最大速度限制
+        self.target_pos_history = deque([], maxlen=self.history_length)         # 目标位置历史
+        self.target_vel_history = deque([], maxlen=self.history_length)         # 目标速度历史
+        self.target_prev_position = None                        # 目标上一帧位置缓存
+        self.target_velocity = np.zeros(3, dtype=np.float32)                # 目标当前速度缓存
+        self.target_lift_baseline = None                    # 目标抬升基线位置（用于计算 lift_height）
+        self.max_lift_height = 0.0                          # 目标在当前周期内达到的最大抬升高度
+        self.target_grasp_library = self._build_target_grasp_library()          # 目标抓取位姿库
+        self.current_target_shape = "cylinder_upright"          # 当前目标形状
+        self.target_grasp_pose = self._select_target_grasp_pose(self.current_target_shape)          # 当前目标抓取位姿
+        self.grasp_cid = None          # 抓取约束 ID
+        self.is_grasped = False          # 是否已抓取
         # 设置动作空间（仅包含机械臂关节，夹爪由环境自动控制）
-        action_dim = len(self.arm_joint_indices)
-        low_action = np.full(action_dim, -1.0, dtype=np.float32)
-        high_action = np.full(action_dim, 1.0, dtype=np.float32)
+        action_dim = len(self.arm_joint_indices)                        # 动作维度等于机械臂关节数
+        low_action = np.full(action_dim, -1.0, dtype=np.float32)            # 每个维度最小值 -1
+        high_action = np.full(action_dim, 1.0, dtype=np.float32)            # 每个维度最大值 +1
         self.action_space = spaces.Box(low=low_action, high=high_action, dtype=np.float32)
 
-        self.observation_dim = 13 + self.history_length * 6
-        self.observation_shape = (1, self.observation_dim)
-        self.observation_space = spaces.Box(
+        self.observation_dim = 13 + self.history_length * 6             # 观测维度：13 + 目标历史位置(3*history_length) + 目标历史速度(3*history_length)
+        self.observation_shape = (1, self.observation_dim)              # 观测形状
+        self.observation_space = spaces.Box(                    
             low=0.0, high=1.0,
             shape=self.observation_shape,
             dtype=np.float32
@@ -175,14 +179,22 @@ class FR5_Env(gym.Env):
             self.p = bullet_client.BulletClient(connection_mode=p.GUI)
         # self.p.setTimeStep(1/240)
         # print(self.p)
+            self.p.configureDebugVisualizer(p.COV_ENABLE_RGB_BUFFER_PREVIEW, 0)
+            self.p.configureDebugVisualizer(p.COV_ENABLE_RENDERING, 1)
+            self.p.configureDebugVisualizer(6, 1)  # 碰撞
+            
         self.p.setTimeStep(self.pyb_time_step)
 
-        self.p.setGravity(0, 0, -9.81)
-        self.p.setAdditionalSearchPath(pybullet_data.getDataPath())
+        self.p.setGravity(0, 0, -9.81)                  # 设置重力加速度（Z 轴向下）
+        self.p.setAdditionalSearchPath(pybullet_data.getDataPath())             
 
         # 初始化环境
         self.init_env()
 
+
+    # =========================
+    # 环境场景初始化：机械臂 + 桌子 + 传送带 + 目标
+    # =========================
     def init_env(self):
         '''
             仿真环境初始化
@@ -191,42 +203,30 @@ class FR5_Env(gym.Env):
         # boxId = self.p.loadURDF("plane.urdf")
         # 创建机械臂
         # urdf_path = os.path.join(PROJECT_ROOT, "fr5_description/urdf/fr5v6.urdf")
-        urdf_path = os.path.join(PROJECT_ROOT, "fr303-1/arm_description/urdf/fr303_with_gripper.urdf")
+        urdf_path = os.path.join(PROJECT_ROOT, "jxb_new/urdf/jxb_new.urdf")
         self.fr5 = self.p.loadURDF(
             urdf_path,
-            useFixedBase=True,
-            basePosition=[0, 0, 0],
-            baseOrientation=self.p.getQuaternionFromEuler([0, 0, np.pi]),
-            flags=p.URDF_USE_SELF_COLLISION
+            useFixedBase=True,              # 使用固定底座（不参与动力学）
+            basePosition=[0, 0, 0],             # 机械臂基座位置
+            baseOrientation=self.p.getQuaternionFromEuler([0, 0, np.pi]),           # 机械臂基座朝向（绕 Z 轴旋转 180 度）
+            flags=p.URDF_USE_SELF_COLLISION             # 启用自身碰撞检测
         )
 
         self.finger_link1_index = None
         self.finger_link2_index = None
-        num_joints = self.p.getNumJoints(self.fr5)
-        for i in range(num_joints):
-            info = self.p.getJointInfo(self.fr5, i)
-            link_name = info[12].decode("utf-8") if info[12] else ""
-            if link_name == "finger_link1":
-                self.finger_link1_index = i
-            elif link_name == "finger_link2":
-                self.finger_link2_index = i
 
-        print("[INFO] finger_link_indices from env:",
-              self.finger_link1_index, self.finger_link2_index)
-        assert self.finger_link1_index is not None, "finger_link1 not found in URDF"
-        assert self.finger_link2_index is not None, "finger_link2 not found in URDF"
-
-        self.hand_base_link_index = self._find_link_index("hand_base_link")
+        # 末端 link：用 wrist3_link 代替 hand_base_link
+        self.hand_base_link_index = self._find_link_index("wrist3_link")
         if self.hand_base_link_index is None:
-            raise ValueError("Link 'hand_base_link' not found in loaded URDF")
+            raise ValueError("Link 'wrist3_link' not found in loaded URDF")
         self._calibrate_gripper_center_offset()
-        self._disable_internal_gripper_collisions()
+        # self._disable_internal_gripper_collisions()              # 禁用内部夹爪碰撞
 
         # 创建桌子
         self.table = self.p.loadURDF(
             "table/table.urdf",
-            basePosition=[0, 0.5, -0.63],
-            baseOrientation=self.p.getQuaternionFromEuler([0, 0, np.pi/2])
+            basePosition=[0, 0.5, -0.63],               # 桌子在世界坐标的位置
+            baseOrientation=self.p.getQuaternionFromEuler([0, 0, np.pi/2])          # 桌子朝向（绕 Z 轴旋转 90 度）
         )
 
         # 创建传送带（真实结构）
@@ -384,16 +384,20 @@ class FR5_Env(gym.Env):
         self.target_mass = 0.25    # 目标质量（kg），可根据实际物体调整
         collisionTargetId = self.p.createCollisionShape(
             shapeType=p.GEOM_CYLINDER,
-            radius=0.015,
+            radius=0.015,           # 圆柱半径
             height=self.target_height
         )
         
+         # 决定目标 X 初始位置：根据是否移动目标来选择
         if not self.moving_target:
-            mid_x = 0.5 * (self.conveyor_start_x + self.conveyor_end_x)
+            # 静态目标：放在传送带中间或指定位置
+            mid_x = 0.5 * (self.conveyor_start_x + self.conveyor_end_x)      # 传送带中点
             self.current_conveyor_pos = float(self.static_target_pos) if self.static_target_pos is not None else mid_x
         else:
+            # 动态目标：从传送带起点开始往前移动
             self.current_conveyor_pos = self.conveyor_start_x
         
+        # 创建目标刚体（只有碰撞形状，无可视化形状默认）
         self.target = self.p.createMultiBody(
             baseMass=self.target_mass,
             baseCollisionShapeIndex=collisionTargetId,
@@ -403,15 +407,17 @@ class FR5_Env(gym.Env):
                 belt_top_z + self.target_height / 2 + 0.02
             ]
         )
+
+        # 设置目标物体的动力学属性（摩擦、弹性、阻尼等）
         self.p.changeDynamics(
             self.target,
             -1,
-            lateralFriction=0.8,
-            spinningFriction=0.001,
-            rollingFriction=0.001,
-            restitution=0.0,
-            linearDamping=0.01,
-            angularDamping=0.05
+            lateralFriction=0.7,            # 侧向摩擦系数
+            spinningFriction=0.01,         # 旋转摩擦系数
+            rollingFriction=0.01,          # 滚动摩擦系数
+            restitution=0.05,                # 恢复系数（0 表示完全非弹性）
+            linearDamping=0.02,             # 线性阻尼
+            angularDamping=0.08             # 角阻尼    
         )
 
         # 更新目标中心高度（皮带表面 + 物体高度的一半）
@@ -468,8 +474,9 @@ class FR5_Env(gym.Env):
         return self._finger_link_indices
 
     def _calibrate_gripper_center_offset(self):
+        """标定“手心”相对 hand_base_link 的偏移，用于计算抓取中心点。"""
         try:
-            link6_state = self.p.getLinkState(self.fr5, 6, computeForwardKinematics=True)
+            link6_state = self.p.getLinkState(self.fr5, 5, computeForwardKinematics=True)
             hand_state = self.p.getLinkState(self.fr5, self.hand_base_link_index, computeForwardKinematics=True)
         except Exception as exc:
             logger.warning("Failed to calibrate gripper center offset: {}", exc)
@@ -480,9 +487,9 @@ class FR5_Env(gym.Env):
         hand_position = np.asarray(hand_state[4], dtype=np.float32)
         link6_position = np.asarray(link6_state[0], dtype=np.float32)
 
-        default_relative = np.array([0.0, 0.0, 0.15], dtype=np.float32)
+        default_relative = np.array([-0.045, 0.045, 0.12], dtype=np.float32)     # 默认手心相对 link6 的位置偏移（沿 Z 轴正方向 15cm）
         reference_center = link6_position + hand_rotation.apply(default_relative)
-        delta_world = reference_center - hand_position
+        delta_world = reference_center - hand_position              # 世界坐标系下：参考点 - 手掌位置 = 偏移向量
         local_offset = hand_rotation.inv().apply(delta_world)
 
         self.hand_center_local_offset = np.asarray(local_offset, dtype=np.float32)
@@ -502,26 +509,35 @@ class FR5_Env(gym.Env):
             self._arm_velocity_gain_vector = np.zeros(0, dtype=np.float32)
             self._arm_zero_velocity_vector = np.zeros(0, dtype=np.float32)
 
-    def _reset_joint_states(self, arm_positions, gripper_positions):
+    def _reset_joint_states(self, arm_positions, gripper_positions=None):
         arm_positions = np.asarray(arm_positions, dtype=np.float32).reshape(-1)
-        gripper_positions = np.asarray(gripper_positions, dtype=np.float32).reshape(-1)
 
         if arm_positions.size != len(self.arm_joint_indices):
             raise ValueError(
                 f"Arm reset size mismatch: expected {len(self.arm_joint_indices)}, got {arm_positions.size}"
             )
+
+        for joint_index, value in zip(self.arm_joint_indices, arm_positions):
+            self.p.resetJointState(self.fr5, joint_index, float(value), targetVelocity=0.0)
+
+        # 如果没有夹爪关节，直接跳过
+        if not self.gripper_joint_indices:
+            return
+        
+        if gripper_positions is None:
+            raise ValueError("Gripper positions must be provided when gripper joints exist")
+
+        gripper_positions = np.asarray(gripper_positions, dtype=np.float32).reshape(-1)
         if gripper_positions.size != len(self.gripper_joint_indices):
             raise ValueError(
                 f"Gripper reset size mismatch: expected {len(self.gripper_joint_indices)}, got {gripper_positions.size}"
             )
 
-        for joint_index, value in zip(self.arm_joint_indices, arm_positions):
-            self.p.resetJointState(self.fr5, joint_index, float(value), targetVelocity=0.0)
-
         for joint_index, value in zip(self.gripper_joint_indices, gripper_positions):
             self.p.resetJointState(self.fr5, joint_index, float(value), targetVelocity=0.0)
 
-    def _apply_joint_targets(self, arm_targets, gripper_targets):
+    def _apply_joint_targets(self, arm_targets, gripper_targets=None):
+        """给机械臂 & 夹爪设置位置控制的目标角度/张开度。"""
         arm_targets = np.asarray(arm_targets, dtype=np.float32).reshape(-1)
         if arm_targets.size != len(self.arm_joint_indices):
             raise ValueError(
@@ -540,6 +556,13 @@ class FR5_Env(gym.Env):
                 positionGains=self._arm_position_gain_vector,
                 velocityGains=self._arm_velocity_gain_vector
             )
+
+        # 没有夹爪时直接返回
+        if not self.gripper_joint_indices:
+            return
+        
+        if gripper_targets is None:
+            raise ValueError("Gripper targets must be provided when gripper joints exist")
 
         gripper_targets = np.asarray(gripper_targets, dtype=np.float32).reshape(-1)
         if gripper_targets.size != len(self.gripper_joint_indices):
@@ -563,6 +586,7 @@ class FR5_Env(gym.Env):
                 )
 
     def _disable_internal_gripper_collisions(self):
+        """关闭夹爪手指之间的自碰撞，避免“自己夹自己”导致不稳定。"""
         finger_indices = list(self._get_finger_link_indices())
         if len(finger_indices) < 2:
             return
@@ -625,46 +649,65 @@ class FR5_Env(gym.Env):
         arm_action = action[:len(self.arm_joint_indices)]
         Fr5_joint_angles = np.array(joint_angles) + (arm_action / 180.0 * np.pi)
 
-        
-
         step_duration = self.pyb_time_step * max(1, self.simulation_substeps)
 
+        # 目标物体当前的基座位置（世界坐标）
         target_base_position = np.array(
             self.p.getBasePositionAndOrientation(self.target)[0],
             dtype=np.float32
         )
+        # 当前夹爪“手心”中心的世界坐标
         gripper_center = self._get_gripper_center_position()
+        # 夹爪中心相对目标中心的偏移向量（gripper - target）
         delta_center = gripper_center - target_base_position
+        # 三维距离（欧氏距离），用于观测和诊断
         gripper_distance = float(np.linalg.norm(delta_center))
 
+        # 各个轴上的绝对偏移：X / Y / Z
         x_delta_abs = float(abs(delta_center[0]))
         y_delta_abs = float(abs(delta_center[1]))
         z_delta = float(abs(delta_center[2]))
         xy_distance = float(np.linalg.norm(delta_center[:2]))
 
+        # 自动闭合判定窗口的阈值（优先使用专门的 axis 阈值，没有就用旧的统一阈值）
         x_threshold = float(getattr(self, "gripper_close_x_threshold", self.gripper_close_distance))
         y_threshold = float(getattr(self, "gripper_close_y_threshold", self.gripper_close_distance))
         z_threshold = float(getattr(self, "gripper_close_z_threshold", self.gripper_close_distance))
 
+        # 判断目标是否落在“可抓取窗口”内（X/Y/Z 都在阈值范围内）
         target_in_grip_window = bool(
             (y_delta_abs <= y_threshold)
             and (x_delta_abs <= x_threshold)
             and (z_delta <= z_threshold)
         )
 
-        if target_in_grip_window:
-            gripper_target = self.gripper_closed_width
-            auto_close_active = True
+        # ------- 决定夹爪目标开合宽度（自动闭合/保持/张开） -------
+        if getattr(self, "gripper_contact_ok", False) or self.is_grasped:
+            # 已经确认夹爪与物体接触良好，或者已经建立约束认为抓住：
+            # 此时认为当前宽度就是合适宽度，不再大幅度自动调整
+            gripper_target = self.current_gripper_width     # 目标就设成当前宽度
+            auto_close_active = False   # 视为自动闭合阶段结束
         else:
-            gripper_target = self.gripper_open_width
-            auto_close_active = False
+            # 还没碰到物体时，按照原始逻辑：进窗口就闭合、否则张开
+            if target_in_grip_window:
+                # 当目标进入窗口：自动把夹爪闭合到预设的“闭合宽度”
+                gripper_target = self.gripper_closed_width
+                auto_close_active = True   # 视为自动闭合阶段开始
+            else:
+                # 目标不在窗口：让夹爪处于“张开宽度”，避免乱撞
+                gripper_target = self.gripper_open_width
+                auto_close_active = False
 
+        # 夹爪单步最大变化量 = 最大速度 * step_duration
         max_delta = float(self.gripper_max_speed * step_duration)
         if max_delta <= 0.0:
+            # 没有速度限制或时间步为 0：直接跳到目标宽度
             next_width = gripper_target
         else:
+            # 按照限速做线性逼近，防止顿挫
             delta = gripper_target - self.current_gripper_width
             if abs(delta) > max_delta:
+                # 若超出单步最大变化量，就截断到最大步长方向
                 delta = math.copysign(max_delta, delta)
             next_width = self.current_gripper_width + delta
 
@@ -673,7 +716,9 @@ class FR5_Env(gym.Env):
         self.gripper_is_closed = self.current_gripper_width >= (self.gripper_closed_width - 1e-5)
         gripper_targets = np.array([self.current_gripper_width, self.current_gripper_width], dtype=np.float32)
 
-        self._apply_joint_targets(Fr5_joint_angles, gripper_targets)
+        
+        # 下发关节目标：只控制机械臂 6 个关节
+        self._apply_joint_targets(Fr5_joint_angles)
         
         # 更新流水线上目标物体与传送带部件的位置
         cycle_completed = False
@@ -741,7 +786,10 @@ class FR5_Env(gym.Env):
 
         total_time = time_step * max(1, loops_executed)
 
-        current_target_position = np.array(self.p.getBasePositionAndOrientation(self.target)[0], dtype=np.float32)
+        current_target_position = np.array(
+            self.p.getBasePositionAndOrientation(self.target)[0],
+            dtype=np.float32
+        )
         self.target_position = current_target_position.copy()
         delta_position = current_target_position - prev_target_position
         if not self.is_grasped:
@@ -753,73 +801,40 @@ class FR5_Env(gym.Env):
         self.target_velocity = velocity.astype(np.float32)
         self._append_target_history(current_target_position, self.target_velocity)
 
+        # ------- 更新碰撞状态 -------
         self.update_conveyor_collision_state()
-        self._update_gripper_success_flags()
 
-        if self.terminate_on_conveyor_collision and (
-            self.conveyor_collision or self.table_collision or self.self_collision
-        ):
+        # ------- 到达任务：根据末端执行器位置与目标位置的距离给奖励 -------
+        ee_position = self._get_gripper_center_position()
+        dist = float(np.linalg.norm(ee_position - self.target_position))
+
+        # 基本 reward：负距离（越近越大）
+        reach_reward = -dist
+
+        # 碰撞惩罚（可选）
+        collision_penalty = 0.0
+        if self.conveyor_collision or getattr(self, "table_collision", False) or getattr(self, "self_collision", False):
+            collision_penalty = -5.0
+
+        self.reward = reach_reward + collision_penalty
+
+        # ------- 成功 & 终止条件：距离小于某个阈值 -------
+        reach_threshold = 0.015  # 1.5cm 阈值
+        if dist < reach_threshold:
+            self.success = True
             self.terminated = True
-
-        if self.gripper_force_ok and not self.is_grasped:
-            self._create_grasp_constraint()
-
-        if self.is_grasped and not self.gripper_force_ok:
-            self._release_grasp_constraint()
 
         self._cycle_completed = cycle_completed
 
-        lift_height = self._get_target_lift_height()
-        self._update_success_state(lift_height)
-        ee_position = self._get_gripper_center_position()
-        diagnostics = {
-            'gripper_center_distance': gripper_distance,
-            'applied_gripper_width': float(self.current_gripper_width),
-            'scheduled_gripper_width': float(gripper_target),
-            'autoclose_active': auto_close_active,
-            'target_in_grip_window': target_in_grip_window,
-            'gripper_center_xy_distance': xy_distance,
-            'gripper_center_x_delta': float(delta_center[0]),
-            'gripper_center_y_delta': float(delta_center[1]),
-            'gripper_center_z_delta': z_delta,
-            'gripper_center_x_abs_delta': x_delta_abs,
-            'gripper_center_y_abs_delta': y_delta_abs,
-            'gripper_is_closed': self.gripper_is_closed,
-            'gripper_contact_ok': bool(self.gripper_contact_ok),
-            'gripper_force_ok': bool(self.gripper_force_ok),
-            'cycle_completed': cycle_completed,
-            'steps_in_cycle': int(getattr(self, "steps_in_cycle", 0) + 1),
-            'steps_per_cycle_est': int(self.steps_per_cycle),
-            'is_grasped': bool(self.is_grasped),
-            'conveyor_collision': bool(self.conveyor_collision),
-            'conveyor_contact_force': float(self.conveyor_contact_force),
-            'lift_height': float(lift_height),
-            'lift_window_met': bool(lift_height >= self.reward_cfg.lift_success_height),
-            'success_streak': int(self.success_streak),
-            'success_required_streak': int(self.success_required_streak),
-            'ee_position': ee_position.tolist(),
-            'table_collision': bool(getattr(self, "table_collision", False)),
-            'self_collision': bool(getattr(self, "self_collision", False))
-        }
-        self.reward = self.reward_shaper.compute(diagnostics, step_idx=self.step_num)
-        info.setdefault('diagnostics', {})
-        info['diagnostics'].update(diagnostics)
-        info.setdefault('is_success', bool(self.success))
-        info['cycle_completed'] = cycle_completed
-        
-        # observation计算
+        # 计算 observation
         self.get_observation()
 
+        # 步数 & 截断控制（沿用原来的 TimeLimit 逻辑）
         self.step_num += 1
         self.steps_in_cycle = getattr(self, "steps_in_cycle", 0) + 1
         if cycle_completed:
             self._cycle_completed = True
             self.steps_in_cycle = 0
-            if not self.success:
-                self.truncated = True
-                info["TimeLimit.truncated"] = True
-            else:
-                pass
         else:
             self._cycle_completed = False
 
@@ -828,6 +843,21 @@ class FR5_Env(gym.Env):
             if self.episode_steps >= self.max_episode_steps:
                 self.truncated = True
                 info["TimeLimit.truncated"] = True
+
+        # info 里只保留一些常用诊断信息
+        diagnostics = {
+            "ee_position": ee_position.tolist(),
+            "target_position": self.target_position.tolist(),
+            "ee_target_distance": dist,
+            "conveyor_collision": bool(self.conveyor_collision),
+            "table_collision": bool(getattr(self, "table_collision", False)),
+            "self_collision": bool(getattr(self, "self_collision", False)),
+            "is_success": bool(self.success),
+        }
+        info.setdefault("diagnostics", {})
+        info["diagnostics"].update(diagnostics)
+        info.setdefault("is_success", bool(self.success))
+        info["cycle_completed"] = cycle_completed
 
         return self.observation, self.reward, self.terminated, self.truncated, info
 
@@ -860,12 +890,11 @@ class FR5_Env(gym.Env):
         self.self_collision = False
 
         # 重新设置机械臂和夹爪的位置
-        arm_neutral_deg = [64.388, -26.513, -179.909, 113.627, 0, -29.384]
+        arm_neutral_deg = [60, -60, -130, -150, -90, 90]      # 机械臂各关节的标定中立位置（单位：度）
         # arm_neutral_deg =[ -49.45849125928217, -57.601209583849, -138.394013961943, -164.0052115563118,-49.45849125928217,0]
         neutral_arm = [x * math.pi / 180 for x in arm_neutral_deg]
-        neutral_gripper = [self.gripper_default_width, self.gripper_default_width]
-        self._reset_joint_states(neutral_arm, neutral_gripper)
-        self._apply_joint_targets(neutral_arm, neutral_gripper)
+        self._reset_joint_states(neutral_arm)
+        self._apply_joint_targets(neutral_arm)
 
         # 重新设置目标位置 - 流水线上匀速运动（X轴方向）
         if self.moving_target:
@@ -910,6 +939,7 @@ class FR5_Env(gym.Env):
         gripper_centre_pos, gripper_orientation_quat = self._get_hand_link_pose()
         rotation = R.from_quat(gripper_orientation_quat)
 
+        # --------- 1. 读取机械臂各关节角度，并可选加入噪声 ---------
         joint_angles = []
         for joint_index in self.arm_joint_indices:
             joint_info = self.p.getJointState(self.fr5, joint_index)
@@ -920,6 +950,7 @@ class FR5_Env(gym.Env):
         # print("joint_angles",str(joint_angles))
         # print("gripper_centre_pos",str(gripper_centre_pos))
 
+         # --------- 2. 计算夹爪朝向（欧拉角）并做归一化 ---------
         # 计算夹爪的朝向
         gripper_orientation = rotation.as_euler('xyz', degrees=True)
 
@@ -930,16 +961,20 @@ class FR5_Env(gym.Env):
         # gripper_centre_pos[0] = self.add_noise(gripper_centre_pos[0],range=0.005,gaussian=True)
         # gripper_centre_pos[1] = self.add_noise(gripper_centre_pos[1],range=0.005,gaussian=True)
         # gripper_centre_pos[2] = self.add_noise(gripper_centre_pos[2],range=0.005,gaussian=True)
+        # 将夹爪中心位置归一化：
         obs_gripper_centre_pos = np.array([
             (gripper_centre_pos[0] + 0.922) / 1.844,
             (gripper_centre_pos[1] + 0.922) / 1.844,
             (gripper_centre_pos[2] + 0.5) / 1.0
         ], dtype=np.float32)
         
+        # 夹爪欧拉角 gripper_orientation ∈ [-180, 180]，映射到 [0,1]
         obs_gripper_orientation = (np.array([gripper_orientation[0], gripper_orientation[1], gripper_orientation[2]], dtype=np.float32) + 180) / 360
 
+        # --------- 3. 根据夹爪当前张开程度，构造“开合程度”特征 --------
         gripper_positions = [self.p.getJointState(self.fr5, idx)[0] for idx in self.gripper_joint_indices]
         mean_gripper_position = float(np.mean(gripper_positions)) if gripper_positions else float(self.current_gripper_width)
+        # 夹爪开合行程：最大宽度 - 最小宽度
         opening_span = self.gripper_max_width - self.gripper_min_width
         if opening_span <= 1e-6:
             pos_norm = 0.0
@@ -950,6 +985,7 @@ class FR5_Env(gym.Env):
         open_fraction = 1.0 - pos_norm                   # ✅ 1=张开, 0=闭合
         obs_gripper_open = np.array([open_fraction], dtype=np.float32)
         
+        # --------- 4. 目标物体当前状态 + 历史轨迹特征 ---------
         self.target_position = np.array(self.p.getBasePositionAndOrientation(self.target)[0])
 
         # 更新归一化范围以匹配流水线运动范围
@@ -974,6 +1010,7 @@ class FR5_Env(gym.Env):
 
         history_features = np.concatenate(history_positions + history_velocities).astype(np.float32)
 
+        # --------- 5. 拼接所有观测特征，得到最终观测向量 ---------
         observation_vector = np.concatenate((
             obs_gripper_centre_pos,
             obs_joint_angles,
@@ -989,9 +1026,10 @@ class FR5_Env(gym.Env):
     def _get_hand_link_pose(self):
         link_index = getattr(self, "hand_base_link_index", None)
         if link_index is None:
-            link_index = self._find_link_index("hand_base_link")
+            # 用腕部末端 wrist3_link 作为“末端执行器”坐标系
+            link_index = self._find_link_index("wrist3_link")
             if link_index is None:
-                raise ValueError("Link 'hand_base_link' not found; cannot compute gripper pose")
+                raise ValueError("Link 'wrist3_link' not found; cannot compute EE pose")
             self.hand_base_link_index = link_index
 
         link_state = self.p.getLinkState(self.fr5, link_index, computeForwardKinematics=True)
@@ -1030,10 +1068,16 @@ class FR5_Env(gym.Env):
         table_touch = any(cp[3] not in (0, 1) for cp in table_contacts)
         conveyor_touch = getattr(self, "conveyor_collision", False)
 
+        # gripper_contact_ok：要求
+        # 1）确实有“手指”与目标接触；
+        # 2）没有多余接触（手指以外的 link 不碰目标）；
+        # 3）没有碰桌子；
+        # 4）没有碰传送带。
         self.gripper_contact_ok = bool(gripper_contacts) and not extraneous_contacts and not table_touch and not conveyor_touch
-        self.table_collision = bool(table_touch)
-        self.self_collision = bool(extraneous_contacts)
+        self.table_collision = bool(table_touch)        # 是否与桌子发生碰撞
+        self.self_collision = bool(extraneous_contacts)     # 是否发生机械臂自碰撞
 
+         # 计算当前夹爪平均宽度，用来判断“夹紧程度”
         width = self._get_mean_gripper_width()
         opening_span = self.gripper_max_width - self.gripper_min_width
         if opening_span <= 1e-6:
@@ -1042,11 +1086,13 @@ class FR5_Env(gym.Env):
             pos_norm = (width - self.gripper_min_width) / opening_span
         pos_norm = float(np.clip(pos_norm, 0.0, 1.0))
 
+        # 计算“手心”和“目标中心”的欧氏距离
         distance = self._get_gripper_to_target_distance()
+        # gripper_force_ok：认为“抓得稳”的条件
         self.gripper_force_ok = (
             self.gripper_contact_ok
-            and pos_norm >= 0.75
-            and distance < 0.04
+            # and pos_norm >= 0.75
+            and distance < 0.04         # 手心与目标中心距离小于 4cm
         )
 
 
@@ -1077,10 +1123,12 @@ class FR5_Env(gym.Env):
         self.is_grasped = False
 
     def _get_gripper_center_position(self):
+        # 调用 _get_hand_link_pose 拿到“手心位置”和“姿态”（这里只关心位置）
         position, _ = self._get_hand_link_pose()
         return np.array(position, dtype=np.float32)
 
     def _get_target_lift_height(self):
+        """计算目标相对‘基准面’的抬升高度（Z 方向提升量）。"""
         current_position = np.array(self.p.getBasePositionAndOrientation(self.target)[0], dtype=np.float32)
         baseline = getattr(self, "target_lift_baseline", None)
         if baseline is None:
@@ -1091,6 +1139,7 @@ class FR5_Env(gym.Env):
         return lift_height
 
     def _get_gripper_to_target_distance(self):
+        """计算手心到目标中心之间的三维距离。"""
         gripper_center = self._get_gripper_center_position()
         target_position = np.array(self.p.getBasePositionAndOrientation(self.target)[0], dtype=np.float32)
         return float(np.linalg.norm(gripper_center - target_position))
@@ -1134,6 +1183,7 @@ class FR5_Env(gym.Env):
         self.target_grasp_pose = pose
 
     def _append_target_history(self, position, velocity):
+        """把当前目标的位置和速度写入历史队列（用于观测和奖励）。"""
         if self.target_pos_history.maxlen != self.history_length:
             self.target_pos_history = deque(self.target_pos_history, maxlen=self.history_length)
         if self.target_vel_history.maxlen != self.history_length:
@@ -1166,12 +1216,19 @@ class FR5_Env(gym.Env):
         return float(self.gripper_min_width + fraction * (self.gripper_max_width - self.gripper_min_width))
 
     def _update_success_state(self, lift_height: float):
+        """
+        根据抬升高度更新“是否成功”的状态：
+        - 抬升高度超过阈值：连续成功帧数 +1
+        - 否则：连续成功帧数清零
+        - 连续成功帧数 ≥ 要求阈值 => 视为成功，并置 terminated=True
+        """
         if self.success:
             return
         if lift_height >= self.reward_cfg.lift_success_height:
             self.success_streak += 1
         else:
             self.success_streak = 0
+        # 当连续成功帧数累计到要求值时，标记整个任务成功并终止 episode
         if self.success_streak >= self.success_required_streak:
             self.success = True
             self.terminated = True

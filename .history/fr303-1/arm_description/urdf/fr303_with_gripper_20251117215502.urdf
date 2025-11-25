@@ -1,0 +1,485 @@
+<?xml version="1.0" encoding="utf-8"?>
+<robot  name="fr303">
+
+  <link name="world">
+  </link>
+  <joint name="world" type="fixed">
+    <parent link="world"/>
+    <child link="base_link"/>
+  </joint>
+
+  <!-- 定义机器人基座连杆 -->
+  <link
+    name="base_link">
+    <!-- 定义基座的惯性参数 -->
+    <inertial>
+      <!-- 惯性坐标系原点位置和姿态 -->
+      <origin
+        xyz="-0.00049029 -0.00045095 -0.032527"
+        rpy="0 0 0" />
+      <!-- 质量(kg) -->
+      <mass
+        value="0.78393" />
+      <!-- 惯性矩阵 -->
+      <inertia
+        ixx="0.0013854"
+        ixy="1.1455E-05"
+        ixz="-1.0642E-05"
+        iyy="0.0013849"
+        iyz="-9.7435E-06"
+        izz="0.001977" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <!-- 使用STL网格文件定义形状 -->
+        <mesh
+          filename="package://arm_description/meshes/base_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/base_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link
+    name="Link-1">
+    <inertial>
+      <origin
+        xyz="0.00240956207327378 0.0604127954783792 0.000185938986852623"
+        rpy="0 0 0" />
+      <mass
+        value="2.12354256105855" />
+      <inertia
+        ixx="0.0032424217907525"
+        ixy="-4.36356632738393E-05"
+        ixz="-6.22598919030237E-06"
+        iyy="0.00231294982831273"
+        iyz="-3.35527796170003E-06"
+        izz="0.00332220205744592" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/Link-1.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/Link-1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="J1"
+    type="revolute">
+    <origin
+      xyz="0 0 0.0748"
+      rpy="1.5707963267949 0 2.10577420958541" />
+    <parent
+      link="base_link" />
+    <child
+      link="Link-1" />
+    <axis
+      xyz="0 1 0" />
+     <limit lower="-3.14" upper="3.14" effort="100" velocity="1.0" />
+  </joint>
+  <!-- 定义第二个连杆(Link2) -->
+  <link name="Link2">
+    <!-- Link2的惯性参数 -->
+    <inertial>
+      <!-- 惯性坐标系原点位置和姿态 -->
+      <origin xyz="0.14 -1.5156E-07 -0.098928" rpy="0 0 0" />
+      <!-- 质量(kg) -->
+      <mass value="7.4899" />
+      <!-- 惯性矩阵 -->
+      <inertia
+        ixx="0.010418" ixy="2.7883E-07" ixz="1.9895E-08"
+        iyy="0.09997" iyz="-6.8104E-10" izz="0.097326" />
+    </inertial>
+    <!-- Link2的视觉属性 -->
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <!-- 使用STL网格文件定义形状 -->
+        <mesh filename="package://arm_description/meshes/Link2.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <!-- Link2的碰撞属性 -->
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://arm_description/meshes/Link2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <!-- 定义第二个关节(J2)，连接Link-1和Link2 -->
+  <joint name="J2" type="revolute">
+    <!-- 关节坐标系原点位置和姿态 -->
+    <origin xyz="0.0127384115082056 0.0652000000000036 0.000979199893287902" rpy="-1.64751361678401 -0.00123860022031686 1.57089153568124" />
+    <!-- 定义父子连杆关系 -->
+    <parent link="Link-1" />
+    <child link="Link2" />
+    <!-- 定义旋转轴 -->
+    <axis xyz="0 0 1" />
+     <limit lower="-3.14" upper="3.14" effort="100" velocity="1.0" />
+  </joint>
+  <!-- 定义第三个连杆(Link3) -->
+  <link name="Link3">
+    <!-- Link3的惯性参数 -->
+    <inertial>
+      <origin xyz="0.12830219875324 0.00827151826006552 2.7809473690521E-07" rpy="0 0 0" />
+      <mass value="4.87739342302497" />
+      <inertia
+        ixx="0.00503507241610952" ixy="-0.00147026590687025" ixz="-9.21344057495087E-08"
+        iyy="0.0447117849140457" iyz="1.77641968372635E-08" izz="0.0456204058361762" />
+    </inertial>
+    <!-- Link3的视觉属性 -->
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://arm_description/meshes/Link3.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <!-- Link3的碰撞属性 -->
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://arm_description/meshes/Link3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <!-- 定义第三个关节(J3)，连接Link2和Link3 -->
+  <joint name="J3" type="revolute">
+    <origin xyz="0.28 0 0" rpy="1.5707963267949 0 -1.41356412629412" />
+    <parent link="Link2" />
+    <child link="Link3" />
+    <axis xyz="0 1 0" />
+     <limit lower="-3.14" upper="3.14" effort="100" velocity="1.0" />
+  </joint>
+  <!-- 定义第四个连杆(Link4) -->
+  <link name="Link4">
+    <!-- Link4的惯性参数 -->
+    <inertial>
+      <origin xyz="-0.089867 -0.0034399 -1.3017E-07" rpy="0 0 0" />
+      <mass value="1.5971" />
+      <inertia
+        ixx="0.0019076" ixy="-3.2512E-05" ixz="-2.5414E-08"
+        iyy="0.0014524" iyz="7.3686E-09" izz="0.0020112" />
+    </inertial>
+    <!-- Link4的视觉属性 -->
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://arm_description/meshes/Link4.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <!-- Link4的碰撞属性 -->
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://arm_description/meshes/Link4.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <!-- 定义第四个关节(J4)，连接Link3和Link4 -->
+  <joint name="J4" type="revolute">
+    <origin xyz="0.240009998407959 0.0043492281157971 0" rpy="-0.0675189463927823 0 1.57079631663983" />
+    <parent link="Link3" />
+    <child link="Link4" />
+    <axis xyz="1 0 0" />
+     <limit lower="-3.14" upper="3.14" effort="100" velocity="1.0" />
+  </joint>
+  <!-- 定义第五个连杆(Link5) -->
+  <link name="Link5">
+    <!-- Link5的惯性参数 -->
+    <inertial>
+      <origin xyz="-0.033425 -0.00344 -2.5602E-07" rpy="0 0 0" />
+      <mass value="1.5971" />
+      <inertia
+        ixx="0.0019076" ixy="-3.2519E-05" ixz="-3.2871E-08"
+        iyy="0.0014524" iyz="4.6486E-09" izz="0.0020112" />
+    </inertial>
+    <!-- Link5的视觉属性 -->
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://arm_description/meshes/Link5.STL" />
+      </geometry>
+      <material name="">
+        <color rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <!-- Link5的碰撞属性 -->
+    <collision>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="package://arm_description/meshes/Link5.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <!-- 定义第五个关节(J5)，连接Link4和Link5 -->
+  <joint name="J5" type="revolute">
+    <origin xyz="-0.0935732275240644 -0.0648688328359517 0" rpy="-1.6260701300558 0 1.57079645320365" />
+    <parent link="Link4" />
+    <child link="Link5" />
+    <axis xyz="0.999999999999993 0 0" />
+    <limit lower="-3.14" upper="3.14" effort="100" velocity="1.0" />
+  </joint>
+  <link
+    name="Link6">
+    <inertial>
+      <origin
+        xyz="6.2864E-05 0.026574 4.4205E-05"
+        rpy="0 0 0" />
+      <mass
+        value="0.53877" />
+      <inertia
+        ixx="2.02766547502765E-05"
+        ixy="-1.32505200276849E-06"
+        ixz="-2.5845091522508E-08"
+        iyy="1.87986725225022E-05"
+        iyz="3.39471452125439E-09"
+        izz="3.17885459163081E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/Link6.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/Link6.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="J6"
+    type="revolute">
+    <origin
+      xyz="-0.0371311708082351 -0.0512440869213556 0"
+      rpy="3.14159265358979 0.292864013845133 0" />
+    <parent
+      link="Link5" />
+    <child
+      link="Link6" />
+    <axis
+      xyz="0 1 0" />
+    <limit
+      lower="-1.74"
+      upper="1.74"
+      effort="100"
+      velocity="1.0" />
+  </joint>
+
+  <link
+    name="hand_base_link">
+    <inertial>
+      <origin
+        xyz="0.04 -0.005 0"
+        rpy="0 0 0" />
+      <mass
+        value="1.415640442478951" />
+      <inertia
+        ixx="0.00019621588068043"
+        ixy="-2.95674210904856E-07"
+        ixz="-1.95611838748227E-08"
+        iyy="0.000433342528155916"
+        iyz="2.12715894328206E-08"
+        izz="0.000396532471899526" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0.04 -0.005 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/hand_base_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0.04 -0.005 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/hand_base_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="arm_hand_joint" type="fixed">
+    <origin xyz="0 0.0735 0" rpy="-1.5707963267948966 -0.785398163395717 0" />
+    <parent link="Link6" />
+    <child link="hand_base_link" />
+  </joint>
+  <link
+    name="finger_link1">
+    <inertial>
+      <origin
+        xyz="-0.0765920818887161 0.0785524897759977 0.00485564932597477"
+        rpy="0 0 0" />
+      <mass
+        value="0.0589543896992846" />
+      <inertia
+        ixx="2.37128965154064E-05"
+        ixy="4.94815116549898E-06"
+        ixz="-3.83269385718325E-06"
+        iyy="1.98369145830284E-05"
+        iyz="4.62772008724202E-06"
+        izz="3.37272907966157E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/finger_link1.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/finger_link1.STL" />
+      </geometry>
+    </collision>
+  </link>
+
+  <joint
+    name="fj1"
+    type="prismatic">
+    <origin
+      xyz="0.0445 0 0"
+      rpy="1.5708 0 0" />
+    <parent
+      link="hand_base_link" />
+    <child
+      link="finger_link1" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="0"
+      upper="0.04"
+      effort="40"
+      velocity="1" />
+  </joint>
+  <link
+    name="finger_link2">
+    <inertial>
+      <origin
+        xyz="-0.0765920818887161 0.0800524897759977 0.00485564932597478"
+        rpy="0 0 0" />
+      <mass
+        value="0.0589543896992846" />
+      <inertia
+        ixx="2.37128965154064E-05"
+        ixy="4.94815116549897E-06"
+        ixz="-3.83269385718325E-06"
+        iyy="1.98369145830285E-05"
+        iyz="4.62772008724202E-06"
+        izz="3.37272907966157E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/finger_link2.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://arm_description/meshes/finger_link2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="fj2"
+    type="prismatic">
+    <origin
+      xyz="-0.0425 0.0087157 -0.0015"
+      rpy="1.5708 0 3.1416" />
+    <parent
+      link="hand_base_link" />
+    <child
+      link="finger_link2" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="0"
+      upper="0.04"
+      effort="40"
+      velocity="1" />
+  </joint>
+</robot>
+
+

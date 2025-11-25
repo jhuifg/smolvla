@@ -1,0 +1,123 @@
+controller_manager:
+  ros__parameters:
+    update_rate: 100  # Hz
+
+    # 夹爪控制器
+    left_finger_joint_position_controller:
+      type: position_controllers/JointPositionController
+    right_finger_joint_position_controller:
+      type: position_controllers/JointPositionController
+
+    # 夹爪动作控制器
+    gripper_action_controller:
+      type: position_controllers/GripperActionController
+
+# 左夹爪位置控制器参数
+left_finger_joint_position_controller:
+  ros__parameters:
+    joint: left_finger_joint
+    pid:
+      p: 100.0
+      i: 1.0
+      d: 10.0
+
+# 右夹爪位置控制器参数
+right_finger_joint_position_controller:
+  ros__parameters:
+    joint: right_finger_joint
+    pid:
+      p: 100.0
+      i: 1.0
+      d: 10.0
+
+# 夹爪动作控制器参数
+gripper_action_controller:
+  ros__parameters:
+    joint: left_finger_joint
+    goal_tolerance: 0.001
+    max_effort: 100.0
+    action_monitor_rate: 20
+
+# 柔性夹爪控制器配置
+gripper_controllers:
+  # 左手指控制器
+  left_finger_joint_position_controller:
+    type: position_controllers/JointPositionController
+    joint: left_finger_joint
+    gains:
+      p: 100.0
+      i: 0.0
+      d: 10.0
+    limits:
+      max_velocity: 0.1
+      max_effort: 50.0
+    soft_limits:
+      min_position: 0.0
+      max_position: 0.05
+      k_position: 1000.0
+      k_velocity: 100.0
+  
+  # 右手指控制器
+  right_finger_joint_position_controller:
+    type: position_controllers/JointPositionController
+    joint: right_finger_joint
+    gains:
+      p: 100.0
+      i: 0.0
+      d: 10.0
+    limits:
+      max_velocity: 0.1
+      max_effort: 50.0
+    soft_limits:
+      min_position: 0.0
+      max_position: 0.05
+      k_position: 1000.0
+      k_velocity: 100.0
+  
+  # 夹爪组控制器
+  gripper_group_controller:
+    type: position_controllers/GripperActionController
+    joints:
+      - left_finger_joint
+      - right_finger_joint
+    action_monitor_rate: 20
+    goal_tolerance: 0.01
+    max_effort: 50.0
+    allow_stalling: false
+    
+# 柔性夹爪参数
+flexible_gripper:
+  # 弹簧-阻尼参数
+  spring_constant: 100.0      # 弹簧常数 (N/m)
+  damping_constant: 10.0      # 阻尼常数 (N·s/m)
+  
+  # 力控制参数
+  max_grasp_force: 50.0       # 最大夹持力 (N)
+  force_threshold: 5.0        # 力检测阈值 (N)
+  
+  # 位置控制参数
+  open_position: 0.05         # 开启位置 (m)
+  close_position: 0.0         # 关闭位置 (m)
+  min_gap: 0.005              # 最小间隙 (m)
+  
+  # 控制参数
+  control_rate: 100.0         # 控制频率 (Hz)
+  position_tolerance: 0.001   # 位置容差 (m)
+  
+# Gazebo仿真参数
+gazebo:
+  # 物理参数
+  gravity: [0, 0, -9.81]
+  
+  # 夹爪接触参数
+  contact:
+    left_finger:
+      kp: 1000.0              # 接触刚度
+      kd: 100.0               # 接触阻尼
+      mu1: 0.8                # 静摩擦系数
+      mu2: 0.6                # 动摩擦系数
+    right_finger:
+      kp: 1000.0
+      kd: 100.0
+      mu1: 0.8
+      mu2: 0.6 

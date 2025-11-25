@@ -1,0 +1,12 @@
+<launch> <!-- ROS启动文件的根元素，表示这是一个launch文件 -->
+
+    <!-- startup simulated world --> <!-- 启动模拟世界 -->
+  <include file="$(find gazebo_ros)/launch/empty_world.launch"> <!-- 包含Gazebo ROS包中的empty_world.launch文件，用于启动一个空的仿真世界 -->
+    <arg name="world_name" value="$(find arm_description)/world/world_demo.world"/> <!-- 设置世界文件路径，使用ur_robotiq_gazebo包中的demo.world -->
+  </include>
+
+  <param name="robot_description" command="$(find xacro)/xacro '$(find arm_description)/config/gazebo_fr303.urdf.xacro'" /> 
+
+  <node pkg="gazebo_ros" type="spawn_model" name="model" args="-urdf -param robot_description -model robot -z 0." respawn="false" output="screen" />
+
+</launch>

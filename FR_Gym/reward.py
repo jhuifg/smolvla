@@ -19,7 +19,7 @@ class RewardCfg:
 
     # 触发阈值
     lift_success_height: float = 0.02
-    min_contact_to_grasp: bool = True   # 抓取事件是否要求 contact_ok&force_ok
+    min_contact_to_grasp: bool = False   # 抓取事件是否要求 contact_ok&force_ok
 
 
 class RewardShaper:
@@ -80,8 +80,8 @@ class RewardShaper:
         # 抓取事件奖励：从未抓住→抓住
         just_grasped = (not self._prev_is_grasped) and is_grasped
         if just_grasped:
-            if (not cfg.min_contact_to_grasp) or (contact_ok and force_ok):
-                r_g += cfg.bonus_grasp
+            # if (not cfg.min_contact_to_grasp) or (contact_ok and force_ok):
+            r_g += cfg.bonus_grasp
 
         # 碰撞惩罚
         if any_collision:
