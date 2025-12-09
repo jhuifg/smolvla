@@ -84,7 +84,7 @@ def make_env(i, gui=False, log_each_env=True):
                 env,
                 distance_threshold=her_distance_threshold,
                 lift_target=her_lift_target,
-                success_bonus=200.0,  # 与reward.py的bonus_success一致
+                success_bonus=5000.0,  # 与reward.py的bonus_success一致
                 distance_scale=5.0,    # 与reward.py的distance_scale一致
                 distance_temperature=0.08,  # 控制奖励梯度
                 step_cost=0.1,         # 与reward.py的penalty_time一致
@@ -150,6 +150,7 @@ if __name__ == '__main__':
         alpha_tau=dual_buffer_kwargs["alpha_tau"],
         zeta=dual_buffer_kwargs["zeta"],
         reward_window=dual_buffer_kwargs["reward_window"],
+        her_ratio=0.8,
     )
     
     # 根据环境和HER配置动态计算合适的 learning_starts

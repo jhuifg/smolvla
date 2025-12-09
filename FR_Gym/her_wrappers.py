@@ -73,6 +73,7 @@ class FR5GoalEnvWrapper(_GymGoalEnv):
         distance_temperature: float = 0.08,  # HER专用温度参数，控制奖励梯度
         lift_scale: float = 25.0,  # 到达任务不使用，保留兼容性
         step_cost: float = STEP_COST,  # 对应 reward.py 的 abs(penalty_time) (0.1)
+        collision_penalty: float = -100.0, # 默认碰撞惩罚
     ) -> None:
         super().__init__()  # 初始化父类 GoalEnv
         self.env = env  # 保存被包装的原始环境
@@ -86,6 +87,13 @@ class FR5GoalEnvWrapper(_GymGoalEnv):
         self.distance_temperature = float(max(distance_temperature, 1e-4))  # 设置距离软阈值（防止为零）
         self.lift_scale = float(lift_scale)  # 设置抬升奖励的缩放系数
         self.step_cost = float(step_cost)  # 设置每步代价
+        
+        # 尝试从 RewardCfg 获取碰撞惩罚，如果存在
+        if RewardCfg is not None:
+            cfg = RewardCfg()
+            self.collision_penalty = float(getattr(cfg, "penalty_collision", collision_penalty))
+        else:
+            self.collision_penalty = float(collision_penalty)
 
         # Achieved/desired goal is 2-dim: [distance, lift_height]
         goal_low = np.zeros(2, dtype=np.float32)  # 定义目标下界为零向量
@@ -202,6 +210,32 @@ class FR5GoalEnvWrapper(_GymGoalEnv):
         # lift_bonus = self.lift_scale * np.maximum(0.0, lift_height - target_lift)
         reward = dense_distance - self.step_cost  # 仅距离奖励和步成本
         reward = np.where(success, reward + self.success_bonus, reward)  # 成功时加入成功奖励
+        
+        # 添加碰撞惩罚 (从 info 中提取)
+        if info is not None:
+            # 统一处理为列表，适配 batch 计算
+            infos = [info] if isinstance(info, dict) else info
+            
+            # 创建碰撞掩码
+            collision_mask = []
+            for inf in infos:
+                is_collision = bool(
+                    inf.get("conveyor_collision", False) or 
+                    inf.get("table_collision", False) or 
+                    inf.get("self_collision", False)
+                )
+                collision_mask.append(is_collision)
+            
+            collision_mask = np.array(collision_mask, dtype=bool)
+            # 确保 mask 形状与 reward 匹配 (处理可能的广播问题)
+            if collision_mask.shape != reward.shape:
+                 # 如果 reward 是 (batch,) 而 mask 是 (batch,)，通常没问题
+                 # 但如果 reward 是标量而 mask 是 (1,)，也没问题
+                 pass
+            
+            # 应用惩罚
+            reward = np.where(collision_mask, reward + self.collision_penalty, reward)
+
         return reward.astype(np.float32)  # 返回 float32 类型奖励
 
     # ------------------------------------------------------------------

@@ -32,7 +32,7 @@ class RewardCfg:
     proximity_bonus_4: float = 40      # 最高接近奖励
 
     # 成功奖励
-    bonus_success: float = 1000         # 提高成功奖励，强化成功信号
+    bonus_success: float = 5000     # 提高成功奖励，强化成功信号
 
     # 惩罚项
     penalty_collision: float = -100.0    # 提高碰撞惩罚，避免危险行为

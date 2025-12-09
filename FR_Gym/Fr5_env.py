@@ -395,9 +395,17 @@ class FR5_Env(gym.Env):
         
          # 决定目标 X 初始位置：根据是否移动目标来选择
         if not self.moving_target:
-            # 静态目标：放在传送带中间或指定位置
-            mid_x = 0.5 * (self.conveyor_start_x + self.conveyor_end_x)      # 传送带中点
-            self.current_conveyor_pos = float(self.static_target_pos) if self.static_target_pos is not None else mid_x
+            # 静态目标：在传送带上随机生成位置（除非明确指定了static_target_pos）
+            if self.static_target_pos is not None:
+                # 如果指定了静态位置，使用指定位置
+                self.current_conveyor_pos = float(self.static_target_pos)
+            else:
+                # 否则在传送带范围内随机生成（留出边缘安全距离）
+                margin = 0.05  # 距离传送带边缘5cm的安全距离
+                self.current_conveyor_pos = self.np_random.uniform(
+                    self.conveyor_start_x + margin,
+                    self.conveyor_end_x - margin
+                )
         else:
             # 动态目标：从传送带起点开始往前移动
             self.current_conveyor_pos = self.conveyor_start_x
@@ -956,8 +964,17 @@ class FR5_Env(gym.Env):
         if self.moving_target:
             self.current_conveyor_pos = self.conveyor_start_x
         else:
-            mid_x = 0.5 * (self.conveyor_start_x + self.conveyor_end_x)
-            self.current_conveyor_pos = float(self.static_target_pos) if self.static_target_pos is not None else mid_x
+            # 静态模式：每次reset时随机生成新位置（除非明确指定了static_target_pos）
+            if self.static_target_pos is not None:
+                # 如果指定了静态位置，使用指定位置
+                self.current_conveyor_pos = float(self.static_target_pos)
+            else:
+                # 否则在传送带范围内随机生成（留出边缘安全距离）
+                margin = 0.05  # 距离传送带边缘5cm的安全距离
+                self.current_conveyor_pos = self.np_random.uniform(
+                    self.conveyor_start_x + margin,
+                    self.conveyor_end_x - margin
+                )
 
         self.goalx = self.current_conveyor_pos
         self.goaly = self.conveyor_y  # 使用固定Y坐标

@@ -32,6 +32,7 @@ class HerDualReplayBuffer(HerReplayBuffer):
         alpha_tau: float = 0.2,
         zeta: float = 0.0,
         reward_window: int = 5000,
+        her_ratio: float = 0.8,
     ) -> None:
         super().__init__(
             buffer_size=buffer_size,
@@ -48,6 +49,7 @@ class HerDualReplayBuffer(HerReplayBuffer):
         )
         self.tau = float(np.clip(alpha_tau, 0.0, 1.0))
         self.zeta = float(zeta)
+        self.her_ratio = float(np.clip(her_ratio, 0.0, 1.0))
         self.recent_rewards: deque[float] = deque(maxlen=int(max(1, reward_window)))
         self.high_priority = np.zeros((self.buffer_size, self.n_envs), dtype=bool)
 

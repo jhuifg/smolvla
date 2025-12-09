@@ -1,48 +1,87 @@
-'''
- @Author: Prince Wang 
- @Date: 2024-02-22 
- @Last Modified by:   Prince Wang 
- @Last Modified time: 2023-10-24 23:04:04 
-'''
 import sys
-sys.path.append(r"FR5_Reinforcement-learning\utils")
-sys.path.append(r"FR5_Reinforcement-learning\FR_Gym")
-
-from stable_baselines3 import A2C,PPO,DDPG,TD3,SAC
-from Fr5_env import FR5_Env
+import os
 import time
+
+# Get the directory of the current script
+current_dir = os.path.dirname(os.path.abspath(__file__))
+# Get the project root directory (parent of FR_Gym)
+project_root = os.path.dirname(current_dir)
+
+# Add utils to sys.path so we can import arguments
+sys.path.append(os.path.join(project_root, 'utils'))
+# Add project root to sys.path
+sys.path.append(project_root)
+
 from arguments import get_args
+# Import FR5_Env. Since we are in the same directory, we can import directly,
+# but adding the directory to path ensures it works regardless of where we run it from.
+sys.path.append(current_dir)
+from Fr5_env import FR5_Env
+from stable_baselines3 import SAC
 
 if __name__ == '__main__':
     args, kwargs = get_args()
-    env = FR5_Env(gui=args.gui)
-    env.render()
-    model = SAC.load(args.model_path)
-    # model = TD3.load("F:\\Pycharm_project\\RL\\models\\TD3\\TD3-run-eposide270.zip")
-    # model = DDPG.load("F:\\Pycharm_project\\RL\\models\\DDPG\\DDPG-run-eposide282.zip")
-    test_num = args.test_num  # 测试次数
-    success_num = 0  # 成功次数
-    print("测试次数：",test_num)
+
+    # Path to the best model from the successful training run
+    # Using the absolute path to ensure it's found
+    model_path = os.path.join(project_root, "models/SAC/1209-124853/best_model.zip")
+
+    if not os.path.exists(model_path):
+        print(f"Error: Model file not found at {model_path}")
+        # Try to find any model in that directory
+        model_dir = os.path.dirname(model_path)
+        if os.path.exists(model_dir):
+            files = os.listdir(model_dir)
+            zip_files = [f for f in files if f.endswith('.zip')]
+            if zip_files:
+                model_path = os.path.join(model_dir, zip_files[0])
+                print(f"Falling back to found model: {model_path}")
+            else:
+                print("No .zip models found in directory.")
+                sys.exit(1)
+        else:
+            print(f"Directory {model_dir} does not exist.")
+            sys.exit(1)
+
+    print(f"Loading model from: {model_path}")
+
+    # Create environment with GUI enabled for visualization
+    print("Initializing environment with GUI (Static Target)...")
+    env = FR5_Env(gui=True, moving_target=False)
+    env.reset()
+
+    print("Loading SAC model...")
+    model = SAC.load(model_path, env=env)
+
+    test_num = 10
+    success_num = 0
+    print(f"Starting testing loop ({test_num} episodes)...")
+    
     for i in range(test_num):
-        state,_ = env.reset()
-        done = False 
-        score = 0
-        # time.sleep(3)
+        print(f"Starting Episode {i+1}")
+        obs, _ = env.reset()
+        done = False
+        step_count = 0
+        total_reward = 0
         
         while not done:
-            # action = env.action_space.sample()     # 随机采样动作
-            action, _ = model.predict(observation=state,deterministic=True)
-            # print("state:",state)
-            # print("action:",action)
-            state, reward, done, _,info = env.step(action=action)
-            score += reward
-            # env.render()
-            time.sleep(0.01)
-
-        if info['is_success']:
+            # Use deterministic=True for evaluation/testing
+            action, _states = model.predict(obs, deterministic=True)
+            obs, rewards, done, truncated, info = env.step(action)
+            total_reward += rewards
+            env.render()
+            step_count += 1
+            
+            # Optional: Add a small sleep if it's too fast
+            time.sleep(0.01) 
+            
+        print(f"Episode {i+1} finished. Steps: {step_count}, Total Reward: {total_reward:.2f}")
+        if info.get('is_success'):
+            print("Result: SUCCESS")
             success_num += 1
-        print("奖励：",score)
-    success_rate = success_num/test_num
-    print("成功率：",success_rate)
+        else:
+            print("Result: FAILURE")
+
+    print(f"Testing finished. Success Rate: {success_num}/{test_num} ({success_num/test_num*100}%)")
     env.close()
 
