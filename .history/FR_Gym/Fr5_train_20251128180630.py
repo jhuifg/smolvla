@@ -1,0 +1,369 @@
+import os
+import sys
+import time
+from loguru import logger
+import torch as th
+from dual_replay_buffer import DualReplayBuffer
+from her_dual_replay_buffer import HerDualReplayBuffer
+from her_wrappers import FR5GoalEnvWrapper
+
+os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
+
+# utils 路径
+utils_dir = os.path.join(os.path.dirname(__file__), "..", "utils")
+utils_dir = os.path.abspath(utils_dir)
+if utils_dir not in sys.path:
+    sys.path.append(utils_dir)
+
+from stable_baselines3 import SAC
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecMonitor
+from stable_baselines3.common.utils import set_random_seed
+from stable_baselines3.common.logger import configure
+from stable_baselines3.common.monitor import Monitor
+from stable_baselines3.common.callbacks import (
+    EvalCallback, CallbackList, CheckpointCallback
+)
+from Callback import TensorboardCallback
+from drb_schedule_callback import DRBScheduleCallback
+from enhanced_callbacks import MetricsCallback, ProgressCallback
+from arguments import get_args
+from Fr5_env import FR5_Env
+
+# =========================
+# 基本配置
+# =========================
+now = time.strftime('%m%d-%H%M%S', time.localtime())
+args, kwargs = get_args()
+
+models_dir = args.models_dir
+logs_dir = args.logs_dir
+checkpoints = args.checkpoints
+test = args.test
+USE_HER = bool(getattr(args, "use_her", False))
+her_goal_selection = getattr(args, "her_goal_selection", "future")
+her_n_sampled_goal = int(getattr(args, "her_n_sampled_goal", 4))
+her_distance_threshold = float(getattr(args, "her_distance_threshold", 0.03))
+her_lift_target = float(getattr(args, "her_lift_target", 0.03))
+resume_path = getattr(args, "resume_path", "") or getattr(args, "model_path", "")
+moving_target = bool(getattr(args, "moving_target", True))
+static_target_pos = getattr(args, "static_target_pos", None)
+
+os.makedirs(models_dir, exist_ok=True)
+os.makedirs(logs_dir, exist_ok=True)
+os.makedirs(checkpoints, exist_ok=True)
+
+# 全局随机种子（也会传给算法）
+BASE_SEED = getattr(args, "seed", 42)
+set_random_seed(BASE_SEED)
+
+# =========================
+# 环境工厂
+# =========================
+def make_env(i, gui=False, log_each_env=True):
+    """
+    i: 子环境编号
+    gui: 是否开启 GUI（训练时仅在 i==0 的 Dummy 评估环境用）
+    log_each_env: 是否为每个子环境单独写日志文件
+    """
+    def _init():
+        # 为每个子环境设不同种子，便于复现与去相关
+        env = FR5_Env(
+            gui=gui,
+            seed=BASE_SEED + i,
+            moving_target=moving_target,
+            static_target_pos=static_target_pos,
+        )
+        # 每个子环境独立 Monitor 文件，避免并行写同一个路径
+        if log_each_env:
+            env = Monitor(env, os.path.join(logs_dir, f"env_{i}.csv"))
+        else:
+            env = Monitor(env, os.path.join(logs_dir, "eval_env.csv"))
+        if USE_HER:
+            env = FR5GoalEnvWrapper(
+                env,
+                distance_threshold=her_distance_threshold,
+                lift_target=her_lift_target,
+            )
+        # 不在 worker 里 render，避免多进程卡住/浪费算力
+        # env.render()
+        return env
+    return _init
+
+if __name__ == '__main__':
+    if moving_target:
+        logger.info("Target mode: conveyor moving target enabled")
+    else:
+        logger.info("Target mode: STATIC target enabled (conveyor motion disabled)")
+        if static_target_pos is not None:
+            logger.info(f"Static target fixed X position: {static_target_pos:.3f} m")
+    # =========================
+    # 训练环境（并行）
+    # =========================
+    num_train = 16
+    train_env_fns = []
+    for i in range(num_train):
+        # 仅让第一个子环境启用 GUI，方便实时观察训练效果，其余保持 headless 以节省资源
+        show_gui = (i == 0)
+        train_env_fns.append(make_env(i, gui=show_gui, log_each_env=True))
+    train_env = SubprocVecEnv(train_env_fns)
+    # 在外层再包一层 VecMonitor 统计向量环境指标（可选但推荐）
+    train_env = VecMonitor(train_env, filename=os.path.join(logs_dir, "vec_monitor.csv"))
+
+    # 估算单个环境完成一圈需要的步数
+    steps_per_cycle = int(train_env.get_attr("steps_per_cycle")[0])
+    cycle_vector_steps = steps_per_cycle * num_train
+
+    # =========================
+    # 评估环境（独立、单进程）
+    # =========================
+    # 用 DummyVecEnv 包一层单环境，互不干扰，评估更稳定
+    eval_env = DummyVecEnv([make_env(0, gui=False, log_each_env=False)])
+    eval_env = VecMonitor(eval_env, filename=os.path.join(logs_dir, "eval_vec_monitor.csv"))
+
+    # =========================
+    # Logger
+    # =========================
+    new_logger = configure(logs_dir, ["stdout", "csv", "tensorboard"])
+
+    # =========================
+    # SAC 超参数
+    # =========================
+    policy_kwargs = dict(
+        optimizer_class=th.optim.AdamW,  # L2 正则
+        optimizer_kwargs=dict(weight_decay=1e-5),
+    )
+    policy_name = "MultiInputPolicy" if USE_HER else "MlpPolicy"
+
+    dual_buffer_kwargs = dict(
+        alpha_tau=0.2,
+        zeta=0.0,
+        reward_window=5000,
+    )
+    her_buffer_kwargs = dict(
+        n_sampled_goal=her_n_sampled_goal,
+        goal_selection_strategy=her_goal_selection,
+        alpha_tau=dual_buffer_kwargs["alpha_tau"],
+        zeta=dual_buffer_kwargs["zeta"],
+        reward_window=dual_buffer_kwargs["reward_window"],
+    )
+    
+
+    replay_buffer_class = HerDualReplayBuffer if USE_HER else DualReplayBuffer
+    replay_buffer_kwargs = her_buffer_kwargs if USE_HER else dual_buffer_kwargs
+
+    model = None
+    if resume_path and os.path.isfile(resume_path):
+        logger.info(f"从 {resume_path} 恢复模型进行训练")
+        custom_objects = {
+            "policy_kwargs": policy_kwargs,
+            "replay_buffer_class": replay_buffer_class,
+            "replay_buffer_kwargs": replay_buffer_kwargs,
+        }
+        model = SAC.load(
+            resume_path,
+            env=train_env,
+            custom_objects=custom_objects,
+            print_system_info=True,
+        )
+    else:
+        if resume_path:
+            logger.warning(f"未找到可用的模型文件 {resume_path} ，将从头训练新模型")
+        model_kwargs = dict(
+            policy=policy_name,
+            env=train_env,
+            verbose=1,
+            tensorboard_log=logs_dir,
+            learning_rate=3e-4,
+            buffer_size=1_000_000,
+            learning_starts=20_000,
+            batch_size=512,
+            gamma=0.99,
+            tau=0.005,
+            train_freq=1,
+            gradient_steps=2,
+            ent_coef="auto",
+            target_update_interval=1,
+            device="cuda",
+            seed=BASE_SEED,
+            policy_kwargs=policy_kwargs,
+            replay_buffer_class=replay_buffer_class,
+            replay_buffer_kwargs=replay_buffer_kwargs,
+        )
+        model = SAC(**model_kwargs)
+
+    if USE_HER:
+        # if not isinstance(model.replay_buffer, HerDualReplayBuffer):
+        #     model.replay_buffer = HerDualReplayBuffer(
+        #         buffer_size=model.buffer_size,
+        #         observation_space=model.observation_space,
+        #         action_space=model.action_space,
+        #         env=train_env,
+        #         device=model.device,
+        #         n_envs=model.n_envs,
+        #         optimize_memory_usage=model.optimize_memory_usage,
+        #         handle_timeout_termination=getattr(model, "_handle_timeout_termination", True),
+        #         n_sampled_goal=replay_buffer_kwargs["n_sampled_goal"],
+        #         goal_selection_strategy=replay_buffer_kwargs["goal_selection_strategy"],
+        #         alpha_tau=replay_buffer_kwargs["alpha_tau"],
+        #         zeta=replay_buffer_kwargs["zeta"],
+        #         reward_window=replay_buffer_kwargs["reward_window"],
+        #     )
+        model.replay_buffer = HerDualReplayBuffer(
+            buffer_size=model.buffer_size,
+            observation_space=model.observation_space,
+            action_space=model.action_space,
+            env=train_env,
+            device=model.device,
+            n_envs=model.n_envs,
+            optimize_memory_usage=model.optimize_memory_usage,
+            handle_timeout_termination=getattr(model, "_handle_timeout_termination", True),
+            n_sampled_goal=replay_buffer_kwargs["n_sampled_goal"],
+            goal_selection_strategy=replay_buffer_kwargs["goal_selection_strategy"],
+            alpha_tau=replay_buffer_kwargs["alpha_tau"],
+            zeta=replay_buffer_kwargs["zeta"],
+            reward_window=replay_buffer_kwargs["reward_window"],
+        )
+
+        if hasattr(model.replay_buffer, "set_env"):
+            try:
+                model.replay_buffer.set_env(train_env)
+            except ValueError:
+                pass
+    else:
+        #         if not isinstance(model.replay_buffer, DualReplayBuffer):
+        #             model.replay_buffer = DualReplayBuffer(
+        #                 buffer_size=model.buffer_size,
+        #                 observation_space=model.observation_space,
+        #                 action_space=model.action_space,
+        #                 device=model.device,
+        #                 n_envs=model.n_envs,
+        #                 optimize_memory_usage=model.optimize_memory_usage,
+        #                 **dual_buffer_kwargs,
+        #             )
+        model.replay_buffer = DualReplayBuffer(
+            buffer_size=model.buffer_size,
+            observation_space=model.observation_space,
+            action_space=model.action_space,
+            device=model.device,
+            n_envs=model.n_envs,
+            optimize_memory_usage=model.optimize_memory_usage,
+            **dual_buffer_kwargs,
+        )
+
+
+    # 确保 HER 回放在采集完至少两轮向量 episode 后才开始训练，避免尚未写入完整 episode 时采样
+    if USE_HER:
+        current_learning_starts = int(getattr(model, "learning_starts", 0))
+        resume_timesteps = int(getattr(model, "num_timesteps", 0))
+        her_warmup_episodes = 2
+        min_learning_starts = int(cycle_vector_steps * her_warmup_episodes)
+        target_learning_starts = resume_timesteps + min_learning_starts
+        if current_learning_starts < target_learning_starts:
+            logger.warning(
+                f"learning_starts={current_learning_starts} 过低，提升至 {target_learning_starts} "
+                f"(当前已训练 {resume_timesteps} 向量步，需额外收集 ≈{her_warmup_episodes} 个向量 episode) "
+                "以避免 HerDualReplayBuffer 在首个 episode 结束前尝试采样"
+            )
+            model.learning_starts = target_learning_starts
+
+    model.set_logger(new_logger)
+
+    # =========================
+    # 训练调度
+    # =========================
+    if getattr(args, "timesteps", 0) and args.timesteps > 0:
+        TIMESTEPS = args.timesteps
+        env_steps_per_episode = max(1, TIMESTEPS // num_train)
+        if env_steps_per_episode < steps_per_cycle:
+            logger.warning(
+                "自定义 timesteps ({}) 每个向量 episode 仅约 {} 步/环境, 少于完整一圈 {} 步".format(
+                    TIMESTEPS, env_steps_per_episode, steps_per_cycle
+                )
+            )
+    else:
+        TIMESTEPS = cycle_vector_steps
+        env_steps_per_episode = steps_per_cycle
+    TOTAL_EPISODES = 10000
+    total_ts = TIMESTEPS * TOTAL_EPISODES
+    total_env_steps = env_steps_per_episode * TOTAL_EPISODES
+
+    # —— 频率参数按并行环境修正 ——
+    # SB3 在 VecEnv 下每次 step 会推进 num_envs 个 transition
+    eval_every_transitions = 100000
+    eval_freq = max(1, eval_every_transitions // num_train)  # 约每 100k transition 评估一次
+
+    ckpt_every_transitions = 10_000
+    ckpt_freq = max(1, ckpt_every_transitions // num_train)
+
+    # =========================
+    # 回调
+    # =========================
+    tensorboard_callback = TensorboardCallback()
+    metrics_callback = MetricsCallback(save_path=logs_dir, log_interval=100, verbose=1)
+    progress_callback = ProgressCallback(total_timesteps=total_ts, verbose=1)
+    checkpoint_callback = CheckpointCallback(
+        save_freq=ckpt_freq,
+        save_path=checkpoints,
+        name_prefix="fr5_model"
+    )
+    eval_callback = EvalCallback(
+        eval_env,
+        best_model_save_path=models_dir,
+        log_path=logs_dir,
+        eval_freq=eval_freq,
+        deterministic=True,
+        render=False,
+        n_eval_episodes=20  # 训练期先少一点，加快外环迭代；收敛后可调到 50
+    )
+
+    drb_schedule_callback = DRBScheduleCallback(total_timesteps=total_ts, verbose=1)
+    
+    callbacks = CallbackList([
+        metrics_callback,
+        progress_callback,
+        checkpoint_callback,
+        eval_callback,
+        tensorboard_callback,
+        drb_schedule_callback
+    ])
+
+    # =========================
+    # 日志输出
+    # =========================
+    logger.info(f"\n{'='*60}")
+    logger.info(
+        f"开始训练! 每个 episode {TIMESTEPS} 向量步 (≈{env_steps_per_episode} 步/环境), 共 {TOTAL_EPISODES} 个 episodes"
+    )
+    logger.info("使用算法: Soft Actor-Critic (SAC)")
+    logger.info(f"预计总训练步数: {total_ts:,} 向量步 (~{total_env_steps:,} 步/环境)")
+    logger.info(f"模型保存目录: {models_dir}")
+    logger.info(f"日志保存目录: {logs_dir}")
+    logger.info(f"检查点保存目录: {checkpoints}")
+    logger.info(f"{'='*60}\n")
+
+    # =========================
+    # 主训练循环
+    # =========================
+    for episode in range(TOTAL_EPISODES):
+        logger.info(f"\n{'='*60}")
+        logger.info(f"开始训练 Episode {episode}")
+        logger.info(f"{'='*60}")
+
+        model.learn(
+            total_timesteps=TIMESTEPS,
+            tb_log_name=f"SAC-run-episode{episode}",
+            reset_num_timesteps=False,   # 累积步数，便于学习率/日志连续
+            callback=callbacks,
+            log_interval=10
+        )
+
+        # 保存当前模型
+        ep_model_path = os.path.join(models_dir, f"SAC-run-episode{episode}")
+        model.save(ep_model_path)
+        logger.info(f"************** episode {episode} saved to {ep_model_path} **************")
+
+    logger.info("\n训练完成!")
+    logger.info(f"最终模型已保存到: {models_dir}")
+    logger.info(f"训练历史与日志见: {logs_dir}")
+    logger.info(f"\n可用如下命令绘制训练曲线:")
+    logger.info(f"python FR_Gym/plot_training_results.py --logs-dir {logs_dir}")

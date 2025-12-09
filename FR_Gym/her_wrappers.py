@@ -33,15 +33,15 @@ except ImportError:  # pragma: no cover - fallback when run as script
 
 if RewardCfg is not None:
     _reward_cfg = RewardCfg()
-    LIFT_SUCCESS_DELTA = float(getattr(_reward_cfg, "lift_success_height", 0.02))
-    CLOSENESS_SCALE = float(max(getattr(_reward_cfg, "w_dis", 1.0), 1e-6))
-    SUCCESS_BONUS = float(getattr(_reward_cfg, "bonus_grasp", 1.0))
-    STEP_COST = float(abs(getattr(_reward_cfg, "penalty_time", 0.0)))
+    LIFT_SUCCESS_DELTA = 0.02  # 到达任务固定值，仅用于奖励塑形
+    CLOSENESS_SCALE = float(getattr(_reward_cfg, "distance_scale", 5.0))  # 使用新的distance_scale
+    SUCCESS_BONUS = float(getattr(_reward_cfg, "bonus_success", 200.0))  # 使用bonus_success
+    STEP_COST = float(abs(getattr(_reward_cfg, "penalty_time", 0.1)))  # 使用新的penalty_time
 else:  # Reasonable fallbacks when reward config is unavailable
     LIFT_SUCCESS_DELTA = 0.02
-    CLOSENESS_SCALE = 1.0
-    SUCCESS_BONUS = 1.0
-    STEP_COST = 0.0
+    CLOSENESS_SCALE = 5.0
+    SUCCESS_BONUS = 200.0
+    STEP_COST = 0.1
 
 
 def _ensure_float32(array_like):  # 将输入转换为 float32 类型的数组
@@ -52,9 +52,12 @@ def _ensure_float32(array_like):  # 将输入转换为 float32 类型的数组
 class FR5GoalEnvWrapper(_GymGoalEnv):
     """Wrap ``FR5_Env`` to provide a goal-based interface compatible with HER.
 
-    The achieved goal encodes the gripper-target distance and current lift height
-    of the object. The desired goal requests keeping the distance below a
-    threshold while lifting the object above ``LIFT_SUCCESS_DELTA``.
+    Reach-task semantics:
+    - Achieved goal encodes [distance, lift_height].
+    - Success is triggered purely by the distance term falling below the
+        configured threshold (default 0.02m ≈ 2cm).
+    - The lift dimension is kept for logging / optional shaping but no longer
+        gates the success predicate.
     """
 
     metadata = {"render_modes": ["human"], "render_fps": 30}  # 指定渲染模式和帧率信息
@@ -63,19 +66,21 @@ class FR5GoalEnvWrapper(_GymGoalEnv):
         self,
         env: gym.Env,
         *,
-        distance_threshold: float = 0.05,
-        lift_target: float =0.01,
-        success_bonus: float = SUCCESS_BONUS,
-        distance_scale: float = CLOSENESS_SCALE,
-        distance_temperature: float = 0.08,
-        lift_scale: float = 25.0,
-        step_cost: float = STEP_COST,
+        distance_threshold: float = 0.02,  # 对应 reward.py 的 reach_success_threshold
+        lift_target: float | None = 0.0,   # 到达任务固定为0，不需要抬升
+        success_bonus: float = SUCCESS_BONUS,  # 对应 reward.py 的 bonus_success (200.0)
+        distance_scale: float = CLOSENESS_SCALE,  # 对应 reward.py 的 distance_scale (5.0)
+        distance_temperature: float = 0.08,  # HER专用温度参数，控制奖励梯度
+        lift_scale: float = 25.0,  # 到达任务不使用，保留兼容性
+        step_cost: float = STEP_COST,  # 对应 reward.py 的 abs(penalty_time) (0.1)
     ) -> None:
         super().__init__()  # 初始化父类 GoalEnv
         self.env = env  # 保存被包装的原始环境
 
         self.distance_threshold = float(distance_threshold)  # 设定距离阈值并转为浮点数
-        self.lift_target = float(lift_target if lift_target is not None else LIFT_SUCCESS_DELTA)  # 设定抬升目标高度
+        if lift_target is None:
+            lift_target = 0.0
+        self.lift_target = float(max(0.0, lift_target))  # 仅用于奖励塑形，不再影响成功判定
         self.success_bonus = float(success_bonus)  # 设置成功奖励
         self.distance_scale = float(distance_scale)  # 设置距离奖励缩放
         self.distance_temperature = float(max(distance_temperature, 1e-4))  # 设置距离软阈值（防止为零）
@@ -174,22 +179,28 @@ class FR5GoalEnvWrapper(_GymGoalEnv):
         info = dict(info or {})  # 确保 info 为字典
         info.setdefault("orig_reward", float(original_reward))  # 记录原始奖励
         info.setdefault("her_reward", float(her_reward))  # 记录 HER 奖励
-        return wrapped_obs, float(original_reward), terminated, truncated, info  # 返回包装结果
+        # ⚠️ 重要：返回her_reward而非original_reward，确保训练使用HER计算的奖励
+        return wrapped_obs, float(her_reward), terminated, truncated, info  # 使用HER奖励进行训练
 
     def compute_reward(self, achieved_goal, desired_goal, info):
         achieved_goal = np.asarray(achieved_goal, dtype=np.float32)  # 将实际目标转换为 float32 数组
         desired_goal = np.asarray(desired_goal, dtype=np.float32)  # 将期望目标转换为 float32 数组
 
         distance = achieved_goal[..., 0]  # 取得距离分量
-        lift_height = achieved_goal[..., 1]  # 取得抬升高度分量
+        # lift_height = achieved_goal[..., 1]  # 到达任务不使用抬升
         target_distance = desired_goal[..., 0]  # 取得目标距离阈值
-        target_lift = desired_goal[..., 1]  # 取得目标抬升高度
+        # target_lift = desired_goal[..., 1]  # 到达任务不使用抬升
 
-        success = (distance <= target_distance) & (lift_height >= target_lift)  # 判断是否成功
+        success = (distance <= target_distance)  # 到达任务：仅距离决定成功
 
-        dense_distance = self.distance_scale * (np.exp(-distance / self.distance_temperature) - 1.0)  # 计算距离型稠密奖励
-        lift_bonus = self.lift_scale * np.maximum(0.0, lift_height - target_lift)  # 计算抬升奖励
-        reward = dense_distance + lift_bonus - self.step_cost  # 合成奖励并扣除步成本
+        # 到达任务奖励：仅基于距离（HER简化版本）
+        # 注意：这是HER的简化奖励，与reward.py中的完整奖励不同
+        # reward.py: r = w_dis*exp(-k*d) - 1 + proximity + smooth + collision + time + success
+        # HER: r = distance_scale*exp(-d/temp) - 1 - step_cost + success_bonus
+        dense_distance = self.distance_scale * (np.exp(-distance / self.distance_temperature) - 1.0)
+        # 移除抬升奖励，到达任务不需要抬起目标
+        # lift_bonus = self.lift_scale * np.maximum(0.0, lift_height - target_lift)
+        reward = dense_distance - self.step_cost  # 仅距离奖励和步成本
         reward = np.where(success, reward + self.success_bonus, reward)  # 成功时加入成功奖励
         return reward.astype(np.float32)  # 返回 float32 类型奖励
 
@@ -223,9 +234,9 @@ class FR5GoalEnvWrapper(_GymGoalEnv):
         if distance_threshold is not None:
             self.distance_threshold = float(distance_threshold)  # 动态更新距离阈值
         if lift_target is not None:
-            self.lift_target = float(lift_target)  # 动态更新抬升目标
+            self.lift_target = float(max(0.0, lift_target))  # 动态更新抬升目标（仅用于塑形）
         if success_bonus is not None:
             self.success_bonus = float(success_bonus)  # 动态更新成功奖励
         # clip to sane values
         self.distance_threshold = max(1e-4, self.distance_threshold)  # 防止阈值过小
-        self.lift_target = max(1e-4, self.lift_target)  # 防止抬升目标过小
+        self.lift_target = max(0.0, self.lift_target)  # 抬升目标允许为零

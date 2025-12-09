@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Interactively control the FR5 arm joints and gripper angles.
 
-This utility launches a minimal PyBullet scene that contains only the FR5
-manipulator (loaded from ``fr303_with_gripper.urdf``). You can either provide
-explicit joint targets via command-line arguments or, when running with the GUI,
-use on-screen sliders to tweak every arm joint and the gripper fingers in real
-time.
+This utility launches a PyBullet scene with the complete environment including
+the FR5 manipulator, table, conveyor belt, and target objects. You can either 
+provide explicit joint targets via command-line arguments or, when running with 
+the GUI, use on-screen sliders to tweak every arm joint and the gripper fingers 
+in real time.
 
 Examples
 --------
-Launch with GUI sliders (default)::
+Launch with GUI sliders and full environment (default)::
 
     python manual_joint_control.py --gui
+
+Launch without environment (robot only)::
+
+    python manual_joint_control.py --gui --no-env
 
 Set specific joint angles (degrees) without sliders and hold the pose for 5s::
 
@@ -39,12 +43,11 @@ import pybullet_data
 # ---------------------------------------------------------------------------
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 URDF_PATH = os.path.join(
-    # PROJECT_ROOT, "fr5_description", "urdf", "fr5v6.urdf"
-    PROJECT_ROOT, "fr303-1", "arm_description", "urdf", "fr303_with_gripper.urdf"
+    PROJECT_ROOT, "jxb_new", "urdf", "jxb_new.urdf"
 )
 
-ARM_JOINT_INDICES: Tuple[int, ...] = (1, 2, 3, 4, 5, 6)
-GRIPPER_JOINT_INDICES: Tuple[int, ...] = (8, 9)
+ARM_JOINT_INDICES: Tuple[int, ...] = (0, 1, 2, 3, 4, 5)
+GRIPPER_JOINT_INDICES: Tuple[int, ...] = ()  # 夹爪由环境自动控制
 CONTROL_JOINT_INDICES: Tuple[int, ...] = ARM_JOINT_INDICES + GRIPPER_JOINT_INDICES
 
 PYBULLET_TIME_STEP = 1.0 / 240.0
@@ -52,6 +55,145 @@ PYBULLET_TIME_STEP = 1.0 / 240.0
 # Default forces (empirically chosen for stable holding)
 ARM_MAX_FORCE = 180.0
 GRIPPER_MAX_FORCE = 120.0
+
+# Environment constants
+CONVEYOR_SPEED = 0.025  # m/s
+CONVEYOR_START_X = -0.5
+CONVEYOR_END_X = 0.5
+CONVEYOR_Y = 0.65
+CONVEYOR_WIDTH = 0.18
+CONVEYOR_THICKNESS = 0.04
+CONVEYOR_FRAME_HEIGHT = 0.12
+
+# ---------------------------------------------------------------------------
+# Environment loading functions
+# ---------------------------------------------------------------------------
+
+
+def load_environment(table_id=None, conveyor_body_ids=None):
+    """Load the complete environment: table, conveyor belt, and target object.
+    
+    Returns:
+        tuple: (table_id, conveyor_body_ids, target_id)
+    """
+    if table_id is None:
+        # Create table
+        table_id = p.loadURDF(
+            "table/table.urdf",
+            basePosition=[0, 0.5, -0.63],
+            baseOrientation=p.getQuaternionFromEuler([0, 0, np.pi/2])
+        )
+        print(f"[INFO] Loaded table with ID: {table_id}")
+    
+    if conveyor_body_ids is None:
+        conveyor_body_ids = []
+        # Create conveyor belt
+        conveyor_length = CONVEYOR_END_X - CONVEYOR_START_X
+        conveyor_center_x = (CONVEYOR_START_X + CONVEYOR_END_X) / 2
+        table_top_z = 0.0
+        
+        frame_height = CONVEYOR_FRAME_HEIGHT
+        belt_half_thickness = CONVEYOR_THICKNESS / 2
+        frame_top_z = table_top_z + frame_height
+        belt_center_z = frame_top_z + belt_half_thickness
+        belt_top_z = belt_center_z + belt_half_thickness
+        
+        # Conveyor belt surface
+        belt_collision = p.createCollisionShape(
+            shapeType=p.GEOM_BOX,
+            halfExtents=[conveyor_length/2, CONVEYOR_WIDTH/2, belt_half_thickness]
+        )
+        belt_visual = p.createVisualShape(
+            shapeType=p.GEOM_BOX,
+            halfExtents=[conveyor_length/2, CONVEYOR_WIDTH/2, belt_half_thickness],
+            rgbaColor=[0.15, 0.15, 0.15, 1]
+        )
+        belt_surface = p.createMultiBody(
+            baseMass=0,
+            baseCollisionShapeIndex=belt_collision,
+            baseVisualShapeIndex=belt_visual,
+            basePosition=[conveyor_center_x, CONVEYOR_Y, belt_center_z]
+        )
+        conveyor_body_ids.append(belt_surface)
+        
+        # Side rails
+        rail_half_extents = [conveyor_length/2, 0.015, frame_height/2]
+        rail_color = [0.3, 0.3, 0.32, 1]
+        rail_visual = p.createVisualShape(
+            shapeType=p.GEOM_BOX,
+            halfExtents=rail_half_extents,
+            rgbaColor=rail_color
+        )
+        rail_collision = p.createCollisionShape(
+            shapeType=p.GEOM_BOX,
+            halfExtents=rail_half_extents
+        )
+        rail_y_offset = CONVEYOR_WIDTH/2 + rail_half_extents[1]
+        for direction in (-1, 1):
+            rail_body = p.createMultiBody(
+                baseMass=0,
+                baseCollisionShapeIndex=rail_collision,
+                baseVisualShapeIndex=rail_visual,
+                basePosition=[conveyor_center_x, CONVEYOR_Y + direction * rail_y_offset, 
+                             table_top_z + frame_height/2]
+            )
+            conveyor_body_ids.append(rail_body)
+        
+        # Front and back beams
+        beam_half_extents = [0.02, CONVEYOR_WIDTH/2 + rail_half_extents[1], frame_height/2]
+        beam_visual = p.createVisualShape(
+            shapeType=p.GEOM_BOX,
+            halfExtents=beam_half_extents,
+            rgbaColor=rail_color
+        )
+        beam_collision = p.createCollisionShape(
+            shapeType=p.GEOM_BOX,
+            halfExtents=beam_half_extents
+        )
+        for x_pos in [CONVEYOR_START_X, CONVEYOR_END_X]:
+            beam_body = p.createMultiBody(
+                baseMass=0,
+                baseCollisionShapeIndex=beam_collision,
+                baseVisualShapeIndex=beam_visual,
+                basePosition=[x_pos, CONVEYOR_Y, table_top_z + frame_height/2]
+            )
+            conveyor_body_ids.append(beam_body)
+        
+        print(f"[INFO] Loaded conveyor belt with {len(conveyor_body_ids)} body parts")
+    
+    # Create target object (cylinder)
+    target_radius = 0.015
+    target_height = 0.06
+    target_mass = 0.05
+    
+    target_collision = p.createCollisionShape(
+        shapeType=p.GEOM_CYLINDER,
+        radius=target_radius,
+        height=target_height
+    )
+    target_visual = p.createVisualShape(
+        shapeType=p.GEOM_CYLINDER,
+        radius=target_radius,
+        length=target_height,
+        rgbaColor=[0.8, 0.2, 0.2, 1]
+    )
+    
+    # Place target on conveyor belt
+    belt_top_z = table_top_z + CONVEYOR_FRAME_HEIGHT + CONVEYOR_THICKNESS
+    target_z = belt_top_z + target_height/2
+    target_x = CONVEYOR_START_X + 0.5  # Start position
+    
+    target_id = p.createMultiBody(
+        baseMass=target_mass,
+        baseCollisionShapeIndex=target_collision,
+        baseVisualShapeIndex=target_visual,
+        basePosition=[target_x, CONVEYOR_Y, target_z]
+    )
+    
+    print(f"[INFO] Loaded target object with ID: {target_id}")
+    
+    return table_id, conveyor_body_ids, target_id
+
 
 # ---------------------------------------------------------------------------
 # Data containers and helpers
@@ -159,6 +301,7 @@ def _apply_joint_states(robot_id: int, targets: Dict[int, float]) -> None:
 
 
 def _apply_gripper_states(robot_id: int, targets: Dict[int, float]) -> None:
+    """Apply gripper joint states (only if gripper joints exist)."""
     for joint_index in GRIPPER_JOINT_INDICES:
         if joint_index in targets:
             p.resetJointState(robot_id, joint_index, targets[joint_index])
@@ -204,7 +347,7 @@ def _command_all_joints(
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Interactively control FR5 arm joints and gripper",
+        description="Interactively control FR5 arm joints and gripper with full environment",
     )
     parser.add_argument(
         "--gui",
@@ -219,6 +362,20 @@ def parse_args() -> argparse.Namespace:
         help="Run in DIRECT mode without rendering.",
     )
     parser.set_defaults(gui=True)
+
+    parser.add_argument(
+        "--env",
+        dest="load_env",
+        action="store_true",
+        help="Load full environment (table, conveyor, target) - default.",
+    )
+    parser.add_argument(
+        "--no-env",
+        dest="load_env",
+        action="store_false",
+        help="Load robot only without environment.",
+    )
+    parser.set_defaults(load_env=True)
 
     parser.add_argument(
         "--sliders",
@@ -298,7 +455,17 @@ def main() -> None:
         p.setGravity(0.0, 0.0, float(args.gravity))
         p.setAdditionalSearchPath(pybullet_data.getDataPath())
 
-        # Load only the FR5 manipulator (no table, no conveyor, no target objects).
+        # Load environment (table, conveyor, target) if requested
+        table_id = None
+        conveyor_body_ids = []
+        target_id = None
+        
+        if args.load_env:
+            table_id, conveyor_body_ids, target_id = load_environment()
+        else:
+            print("[INFO] Loading robot only (environment disabled)")
+
+        # Load the FR5 manipulator
         flags = (p.URDF_USE_SELF_COLLISION |
                  p.URDF_USE_SELF_COLLISION_EXCLUDE_ALL_PARENTS)
         robot_id = p.loadURDF(
@@ -308,6 +475,10 @@ def main() -> None:
             baseOrientation=p.getQuaternionFromEuler([0.0, 0.0, np.pi]),
             flags=flags,
         )
+        print(f"[INFO] Loaded robot from: {URDF_PATH}")
+        print(f"[INFO] Robot ID: {robot_id}")
+        
+        # Disable specific collision pairs
         pairs_to_disable = [(5, 7), (4, 7)]
         for a, b in pairs_to_disable:
             try:
@@ -322,7 +493,8 @@ def main() -> None:
         targets_prev = targets.copy()
         
         _apply_joint_states(robot_id, targets)
-        _apply_gripper_states(robot_id, targets)
+        if GRIPPER_JOINT_INDICES:
+            _apply_gripper_states(robot_id, targets)
 
         slider_controls: Dict[int, Tuple[int, int]] = {}
         if args.gui and args.sliders:
@@ -383,7 +555,8 @@ def main() -> None:
                             v_filt = (1 - ALPHA) * v_old + ALPHA * v_new
                         targets[joint_index] = v_filt
 
-                _apply_gripper_states(robot_id, targets)
+                if GRIPPER_JOINT_INDICES:
+                    _apply_gripper_states(robot_id, targets)
                 _command_all_joints(robot_id, configs, targets)
                 p.stepSimulation()
 

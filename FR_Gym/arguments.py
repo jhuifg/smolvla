@@ -22,13 +22,15 @@ def get_args():
     parser.add_argument('--test', type=str, default=f"logs/test/"+now)
     parser.add_argument('--timesteps', type=int, default=0)
     parser.add_argument('--use_her', action='store_true', help='Enable Hindsight Experience Replay during training')
+    parser.add_argument('--use_drb', action='store_true', help='Enable Dual Replay Buffer (priority sampling)')
     parser.add_argument('--her_goal_selection', type=str, default='future', choices=['future', 'episode', 'final', 'random'], help='HER goal sampling strategy')
     parser.add_argument('--her_n_sampled_goal', type=int, default=8, help='Number of HER transitions to generate per real transition')
-    parser.add_argument('--her_distance_threshold', type=float, default=0.03, help='Distance threshold (meters) for HER success predicate')
-    parser.add_argument('--her_lift_target', type=float, default=0.03, help='Lift-height target (meters) for HER success predicate')
+    parser.add_argument('--her_distance_threshold', type=float, default=0.02, help='Distance threshold (meters) for HER success - aligned with reach_success_threshold')
+    parser.add_argument('--her_lift_target', type=float, default=0.0, help='Lift-height target (meters) - 0.0 for reach task (no lifting required)')
     parser.add_argument('--static-target', dest='moving_target', action='store_false', help='Disable conveyor motion and keep target static')
     parser.add_argument('--moving-target', dest='moving_target', action='store_true', help='Enable conveyor motion (default)')
     parser.add_argument('--static-target-pos', type=float, default=None, help='Fixed X position for the static target (meters)')
+    parser.add_argument('--seed', type=int, default=42, help='Random seed for reproducibility')
 
     parser.set_defaults(moving_target=True)
 

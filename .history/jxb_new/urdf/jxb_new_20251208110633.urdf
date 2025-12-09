@@ -1,0 +1,395 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This URDF was automatically created by SolidWorks to URDF Exporter! Originally created by Stephen Brawner (brawner@gmail.com) 
+     Commit Version: 1.6.0-4-g7f85cfe  Build Version: 1.6.7995.38578
+     For more information, please see http://wiki.ros.org/sw_urdf_exporter -->
+<robot
+  name="jxb_new">
+  <link
+    name="base_link">
+    <inertial>
+      <origin
+        xyz="-0.000490267051813159 -0.000450953936289992 0.0325273020961657"
+        rpy="0 0 0" />
+      <mass
+        value="0.783933864872234" />
+      <inertia
+        ixx="0.00138535029146553"
+        ixy="1.14550655259999E-05"
+        ixz="-1.06417325550138E-05"
+        iyy="0.00138490644440005"
+        iyz="-9.74345777193577E-06"
+        izz="0.00197704191776311" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/base_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/base_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link
+    name="shoulder_link">
+    <inertial>
+      <origin
+        xyz="-3.38275869276415E-07 -0.00241642712225311 0.135212940247371"
+        rpy="0 0 0" />
+      <mass
+        value="2.12349255375814" />
+      <inertia
+        ixx="0.00332266829644006"
+        ixy="-5.0334611776167E-08"
+        ixz="-8.652631743202E-09"
+        iyy="0.00324192130811786"
+        iyz="4.37688631132278E-05"
+        izz="0.00231292619992394" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/shoulder_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/shoulder_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint_1"
+    type="revolute">
+    <origin
+      xyz="0 0 0"
+      rpy="0 0 2.64" />
+    <parent
+      link="base_link" />
+    <child
+      link="shoulder_link" />
+    <axis
+      xyz="0 0 -1" />
+    <limit
+      lower="-3.05"
+      upper="3.05"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="upperarm_link">
+    <inertial>
+      <origin
+        xyz="-0.140001135459958 -2.68951733106704E-09 0.111703632209461"
+        rpy="0 0 0" />
+      <mass
+        value="7.48981112941763" />
+      <inertia
+        ixx="0.0104177113494468"
+        ixy="-1.28446607990523E-07"
+        ixz="1.94229243121908E-08"
+        iyy="0.0999693289249433"
+        iyz="7.38230751233043E-10"
+        izz="0.0973253445400035" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/upperarm_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/upperarm_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint_2"
+    type="revolute">
+    <origin
+      xyz="0 0 0.14"
+      rpy="1.5708 3.14 0" />
+    <parent
+      link="shoulder_link" />
+    <child
+      link="upperarm_link" />
+    <axis
+      xyz="0 0 -1" />
+    <limit
+      lower="-4.63"
+      upper="1.47"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="forearm_link">
+    <inertial>
+      <origin
+        xyz="-0.128299768660117 -2.92734723489341E-07 0.00450458178198011"
+        rpy="0 0 0" />
+      <mass
+        value="4.8774643353958" />
+      <inertia
+        ixx="0.00503505678773863"
+        ixy="-6.1061883608365E-08"
+        ixz="-0.00147031710142221"
+        iyy="0.0456203869585969"
+        iyz="1.94599494459614E-08"
+        izz="0.0447117538962305" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/forearm_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/forearm_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint_3"
+    type="revolute">
+    <origin
+      xyz="-0.28 0 0"
+      rpy="0 0 0" />
+    <parent
+      link="upperarm_link" />
+    <child
+      link="forearm_link" />
+    <axis
+      xyz="0 0 -1" />
+    <limit
+      lower="-2.62"
+      upper="2.61"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="wrist1_link">
+    <inertial>
+      <origin
+        xyz="7.36280399982192E-08 -0.00343995600072003 0.0982935769663818"
+        rpy="0 0 0" />
+      <mass
+        value="1.59706536512804" />
+      <inertia
+        ixx="0.00201121510276263"
+        ixy="4.05884731494716E-09"
+        ixz="3.0028867797283E-08"
+        iyy="0.00145241964722402"
+        iyz="3.2510671200815E-05"
+        izz="0.00190758200694097" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/wrist1_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/wrist1_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint_4"
+    type="revolute">
+    <origin
+      xyz="-0.24001 0 0"
+      rpy="0 0 0" />
+    <parent
+      link="forearm_link" />
+    <child
+      link="wrist1_link" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-4.63"
+      upper="1.47"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="wrist2_link">
+    <inertial>
+      <origin
+        xyz="-6.96009212486359E-08 0.0034399519272646 0.0982935769482185"
+        rpy="0 0 0" />
+      <mass
+        value="1.59706536830972" />
+      <inertia
+        ixx="0.00201121511102039"
+        ixy="4.05886333820602E-09"
+        ixz="-3.00289074668985E-08"
+        iyy="0.00145241965109625"
+        iyz="-3.25106762301484E-05"
+        izz="0.00190758201110367" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/wrist2_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/wrist2_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint_5"
+    type="revolute">
+    <origin
+      xyz="0 0 0.102"
+      rpy="1.5708 0 0" />
+    <parent
+      link="wrist1_link" />
+    <child
+      link="wrist2_link" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-3.05"
+      upper="3.05"
+      effort="0"
+      velocity="0" />
+  </joint>
+  <link
+    name="wrist3_link">
+    <inertial>
+      <origin
+        xyz="0.0474414856693981 -0.0456238419979165 0.0786916474353272"
+        rpy="0 0 0" />
+      <mass
+        value="2.02918088182987" />
+      <inertia
+        ixx="0.000923765951248552"
+        ixy="-0.000288431546141009"
+        ixz="5.30656900767372E-05"
+        iyy="0.000914681019195931"
+        iyz="-3.62020511011797E-05"
+        izz="0.00144332392645082" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/wrist3_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://jxb_new/meshes/wrist3_link_vhacd.obj" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="joint_6"
+    type="revolute">
+    <origin
+      xyz="0 0 0.102"
+      rpy="-1.5708 -2.34 0" />
+    <parent
+      link="wrist2_link" />
+    <child
+      link="wrist3_link" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-3.05"
+      upper="3.05"
+      effort="0"
+      velocity="0" />
+  </joint>
+</robot>

@@ -11,7 +11,8 @@ import argparse
 from pathlib import Path
 
 # 设置中文字体支持
-plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']  # 用来正常显示中文标签
+# 由于系统中缺少中文字体，使用默认字体并显示英文标签
+# plt.rcParams['font.sans-serif'] = ['SimHei', 'DejaVu Sans']
 plt.rcParams['axes.unicode_minus'] = False  # 用来正常显示负号
 
 
@@ -63,25 +64,25 @@ def plot_training_results(history_file, save_dir=None):
     
     # 1. 奖励曲线
     ax1 = plt.subplot(2, 3, 1)
-    ax1.plot(episodes, mean_reward, alpha=0.3, color='blue', label='原始数据')
-    ax1.plot(episodes, smooth_reward, color='blue', linewidth=2, label='平滑曲线')
+    ax1.plot(episodes, mean_reward, alpha=0.3, color='blue', label='Raw Data')
+    ax1.plot(episodes, smooth_reward, color='blue', linewidth=2, label='Smoothed')
     ax1.fill_between(episodes, 
                       mean_reward - std_reward, 
                       mean_reward + std_reward, 
                       alpha=0.2, color='blue')
     ax1.set_xlabel('Episodes', fontsize=12)
-    ax1.set_ylabel('平均奖励', fontsize=12)
-    ax1.set_title('训练奖励曲线', fontsize=14, fontweight='bold')
+    ax1.set_ylabel('Mean Reward', fontsize=12)
+    ax1.set_title('Training Reward Curve', fontsize=14, fontweight='bold')
     ax1.grid(True, alpha=0.3)
     ax1.legend()
     
     # 2. 成功率曲线
     ax2 = plt.subplot(2, 3, 2)
-    ax2.plot(episodes, success_rate, alpha=0.3, color='green', label='原始数据')
-    ax2.plot(episodes, smooth_success, color='green', linewidth=2, label='平滑曲线')
+    ax2.plot(episodes, success_rate, alpha=0.3, color='green', label='Raw Data')
+    ax2.plot(episodes, smooth_success, color='green', linewidth=2, label='Smoothed')
     ax2.set_xlabel('Episodes', fontsize=12)
-    ax2.set_ylabel('成功率 (%)', fontsize=12)
-    ax2.set_title('任务成功率', fontsize=14, fontweight='bold')
+    ax2.set_ylabel('Success Rate (%)', fontsize=12)
+    ax2.set_title('Task Success Rate', fontsize=14, fontweight='bold')
     ax2.set_ylim([0, 105])
     ax2.grid(True, alpha=0.3)
     ax2.legend()
@@ -94,24 +95,24 @@ def plot_training_results(history_file, save_dir=None):
                       mean_ep_length + std_ep_length,
                       alpha=0.2, color='orange')
     ax3.set_xlabel('Episodes', fontsize=12)
-    ax3.set_ylabel('平均步数', fontsize=12)
-    ax3.set_title('Episode平均长度', fontsize=14, fontweight='bold')
+    ax3.set_ylabel('Mean Steps', fontsize=12)
+    ax3.set_title('Mean Episode Length', fontsize=14, fontweight='bold')
     ax3.grid(True, alpha=0.3)
     
     # 4. 奖励vs训练步数
     ax4 = plt.subplot(2, 3, 4)
     ax4.plot(timesteps, smooth_reward, color='blue', linewidth=2)
-    ax4.set_xlabel('训练步数 (Timesteps)', fontsize=12)
-    ax4.set_ylabel('平均奖励', fontsize=12)
-    ax4.set_title('奖励 vs 训练步数', fontsize=14, fontweight='bold')
+    ax4.set_xlabel('Training Timesteps', fontsize=12)
+    ax4.set_ylabel('Mean Reward', fontsize=12)
+    ax4.set_title('Reward vs Timesteps', fontsize=14, fontweight='bold')
     ax4.grid(True, alpha=0.3)
     
     # 5. 成功率vs训练步数
     ax5 = plt.subplot(2, 3, 5)
     ax5.plot(timesteps, smooth_success, color='green', linewidth=2)
-    ax5.set_xlabel('训练步数 (Timesteps)', fontsize=12)
-    ax5.set_ylabel('成功率 (%)', fontsize=12)
-    ax5.set_title('成功率 vs 训练步数', fontsize=14, fontweight='bold')
+    ax5.set_xlabel('Training Timesteps', fontsize=12)
+    ax5.set_ylabel('Success Rate (%)', fontsize=12)
+    ax5.set_title('Success Rate vs Timesteps', fontsize=14, fontweight='bold')
     ax5.set_ylim([0, 105])
     ax5.grid(True, alpha=0.3)
     
@@ -131,25 +132,25 @@ def plot_training_results(history_file, save_dir=None):
         total_time = history['time'][-1]
         hours = int(total_time // 3600)
         minutes = int((total_time % 3600) // 60)
-        time_str = f"{hours}小时 {minutes}分钟"
+        time_str = f"{hours}h {minutes}m"
     else:
         time_str = "N/A"
     
     stats_text = f"""
-    训练统计摘要
+    Training Statistics Summary
     {'='*40}
     
-    总Episodes:        {total_episodes:,}
-    总训练步数:        {total_timesteps:,}
-    训练时长:          {time_str}
+    Total Episodes:    {total_episodes:,}
+    Total Timesteps:   {total_timesteps:,}
+    Training Duration: {time_str}
     
-    最高平均奖励:      {max_reward:.2f}
-    最终平均奖励:      {final_reward:.2f}
+    Max Mean Reward:   {max_reward:.2f}
+    Final Mean Reward: {final_reward:.2f}
     
-    最高成功率:        {max_success:.2f}%
-    最终成功率:        {final_success:.2f}%
+    Max Success Rate:  {max_success:.2f}%
+    Final Success Rate:{final_success:.2f}%
     
-    最终Episode长度:   {mean_ep_length[-1]:.2f} ± {std_ep_length[-1]:.2f}
+    Final Ep Length:   {mean_ep_length[-1]:.2f} ± {std_ep_length[-1]:.2f}
     """
     
     ax6.text(0.1, 0.5, stats_text, transform=ax6.transAxes,
@@ -180,16 +181,16 @@ def plot_training_results(history_file, save_dir=None):
         report_path = os.path.join(save_dir, 'training_report.txt')
         with open(report_path, 'w', encoding='utf-8') as f:
             f.write("="*60 + "\n")
-            f.write("训练报告\n")
+            f.write("Training Report\n")
             f.write("="*60 + "\n\n")
-            f.write(f"总Episodes: {total_episodes:,}\n")
-            f.write(f"总训练步数: {total_timesteps:,}\n")
-            f.write(f"训练时长: {time_str}\n\n")
-            f.write(f"最高平均奖励: {max_reward:.4f}\n")
-            f.write(f"最终平均奖励: {final_reward:.4f}\n\n")
-            f.write(f"最高成功率: {max_success:.2f}%\n")
-            f.write(f"最终成功率: {final_success:.2f}%\n\n")
-            f.write(f"最终Episode长度: {mean_ep_length[-1]:.2f} ± {std_ep_length[-1]:.2f}\n")
+            f.write(f"Total Episodes: {total_episodes:,}\n")
+            f.write(f"Total Timesteps: {total_timesteps:,}\n")
+            f.write(f"Training Duration: {time_str}\n\n")
+            f.write(f"Max Mean Reward: {max_reward:.4f}\n")
+            f.write(f"Final Mean Reward: {final_reward:.4f}\n\n")
+            f.write(f"Max Success Rate: {max_success:.2f}%\n")
+            f.write(f"Final Success Rate: {final_success:.2f}%\n\n")
+            f.write(f"Final Episode Length: {mean_ep_length[-1]:.2f} ± {std_ep_length[-1]:.2f}\n")
             f.write("="*60 + "\n")
         print(f"训练报告已保存到: {report_path}")
 

@@ -23,9 +23,9 @@ from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.callbacks import (
     EvalCallback, CallbackList, CheckpointCallback
 )
-from Callback import TensorboardCallback
+from stable_baselines3.common.buffers import ReplayBuffer  # 标准ReplayBuffer
 from drb_schedule_callback import DRBScheduleCallback
-from enhanced_callbacks import MetricsCallback, ProgressCallback
+from unified_metrics_callback import UnifiedMetricsCallback  # 统一的指标和进度回调
 from arguments import get_args
 from Fr5_env import FR5_Env
 
@@ -40,10 +40,11 @@ logs_dir = args.logs_dir
 checkpoints = args.checkpoints
 test = args.test
 USE_HER = bool(getattr(args, "use_her", False))
+USE_DRB = bool(getattr(args, "use_drb", False))  # 是否使用DualReplayBuffer
 her_goal_selection = getattr(args, "her_goal_selection", "future")
 her_n_sampled_goal = int(getattr(args, "her_n_sampled_goal", 4))
-her_distance_threshold = float(getattr(args, "her_distance_threshold", 0.03))
-her_lift_target = float(getattr(args, "her_lift_target", 0.03))
+her_distance_threshold = float(getattr(args, "her_distance_threshold", 0.02))  # 与reach_success_threshold一致
+her_lift_target = float(getattr(args, "her_lift_target", 0.0))  # 到达任务不需要抬升
 resume_path = getattr(args, "resume_path", "") or getattr(args, "model_path", "")
 moving_target = bool(getattr(args, "moving_target", True))
 static_target_pos = getattr(args, "static_target_pos", None)
@@ -83,6 +84,10 @@ def make_env(i, gui=False, log_each_env=True):
                 env,
                 distance_threshold=her_distance_threshold,
                 lift_target=her_lift_target,
+                success_bonus=200.0,  # 与reward.py的bonus_success一致
+                distance_scale=5.0,    # 与reward.py的distance_scale一致
+                distance_temperature=0.08,  # 控制奖励梯度
+                step_cost=0.1,         # 与reward.py的penalty_time一致
             )
         # 不在 worker 里 render，避免多进程卡住/浪费算力
         # env.render()
@@ -147,9 +152,42 @@ if __name__ == '__main__':
         reward_window=dual_buffer_kwargs["reward_window"],
     )
     
+    # 根据环境和HER配置动态计算合适的 learning_starts
+    # 对于HER，需要收集足够多样化的goal来有效学习
+    if USE_HER:
+        # HER需要更多初始经验来生成有用的hindsight goal
+        # 建议：至少20-30个episode的经验
+        recommended_warmup_episodes = 25
+    else:
+        # 普通SAC可以用较少的warmup
+        recommended_warmup_episodes = 15
+    
+    # 计算实际的learning_starts（考虑并行环境）
+    initial_learning_starts = int(num_train * 300 * recommended_warmup_episodes)
+    logger.info(f"推荐的 learning_starts: {initial_learning_starts} 步 "
+                f"(约 {recommended_warmup_episodes} 个向量episode)")
 
-    replay_buffer_class = HerDualReplayBuffer if USE_HER else DualReplayBuffer
-    replay_buffer_kwargs = her_buffer_kwargs if USE_HER else dual_buffer_kwargs
+    # 选择ReplayBuffer类型：HER+DRB / 纯HER / 纯DRB / 标准Buffer
+    if USE_HER and USE_DRB:
+        replay_buffer_class = HerDualReplayBuffer
+        replay_buffer_kwargs = her_buffer_kwargs
+        logger.info("使用 HerDualReplayBuffer (HER + 优先级采样)")
+    elif USE_HER:
+        from stable_baselines3.her.her_replay_buffer import HerReplayBuffer
+        replay_buffer_class = HerReplayBuffer
+        replay_buffer_kwargs = {
+            "n_sampled_goal": her_n_sampled_goal,
+            "goal_selection_strategy": her_goal_selection,
+        }
+        logger.info("使用 HerReplayBuffer (仅HER，无优先级采样)")
+    elif USE_DRB:
+        replay_buffer_class = DualReplayBuffer
+        replay_buffer_kwargs = dual_buffer_kwargs
+        logger.info("使用 DualReplayBuffer (仅优先级采样，无HER)")
+    else:
+        replay_buffer_class = ReplayBuffer
+        replay_buffer_kwargs = {}
+        logger.info("使用标准 ReplayBuffer (基线SAC)")
 
     model = None
     if resume_path and os.path.isfile(resume_path):
@@ -175,7 +213,7 @@ if __name__ == '__main__':
             tensorboard_log=logs_dir,
             learning_rate=3e-4,
             buffer_size=1_000_000,
-            learning_starts=20_000,
+            learning_starts=initial_learning_starts,  # 使用动态计算的值
             batch_size=512,
             gamma=0.99,
             tau=0.005,
@@ -189,41 +227,84 @@ if __name__ == '__main__':
             replay_buffer_class=replay_buffer_class,
             replay_buffer_kwargs=replay_buffer_kwargs,
         )
+        logger.info(f"从头训练新模型，learning_starts={initial_learning_starts}")
         model = SAC(**model_kwargs)
 
-    if USE_HER:
-        if not isinstance(model.replay_buffer, HerDualReplayBuffer):
-            model.replay_buffer = HerDualReplayBuffer(
-                buffer_size=model.buffer_size,
-                observation_space=model.observation_space,
-                action_space=model.action_space,
-                env=train_env,
-                device=model.device,
-                n_envs=model.n_envs,
-                optimize_memory_usage=model.optimize_memory_usage,
-                handle_timeout_termination=getattr(model, "_handle_timeout_termination", True),
-                n_sampled_goal=replay_buffer_kwargs["n_sampled_goal"],
-                goal_selection_strategy=replay_buffer_kwargs["goal_selection_strategy"],
-                alpha_tau=replay_buffer_kwargs["alpha_tau"],
-                zeta=replay_buffer_kwargs["zeta"],
-                reward_window=replay_buffer_kwargs["reward_window"],
-            )
+    # Stable-Baselines3 默认不保存 replay buffer（太大），所以无论新训练还是恢复都需要初始化
+    # 但恢复训练时可以降低 learning_starts，因为网络权重已经训练过
+    logger.info("初始化 replay buffer（SB3默认不保存buffer到checkpoint）")
+    if USE_HER and USE_DRB:
+        # HER + DualReplayBuffer
+        model.replay_buffer = HerDualReplayBuffer(
+            buffer_size=model.buffer_size,
+            observation_space=model.observation_space,
+            action_space=model.action_space,
+            env=train_env,
+            device=model.device,
+            n_envs=model.n_envs,
+            optimize_memory_usage=model.optimize_memory_usage,
+            handle_timeout_termination=getattr(model, "_handle_timeout_termination", True),
+            n_sampled_goal=replay_buffer_kwargs["n_sampled_goal"],
+            goal_selection_strategy=replay_buffer_kwargs["goal_selection_strategy"],
+            alpha_tau=replay_buffer_kwargs["alpha_tau"],
+            zeta=replay_buffer_kwargs["zeta"],
+            reward_window=replay_buffer_kwargs["reward_window"],
+        )
         if hasattr(model.replay_buffer, "set_env"):
             try:
                 model.replay_buffer.set_env(train_env)
             except ValueError:
                 pass
+    elif USE_HER:
+        # 纯HER（标准HerReplayBuffer）
+        from stable_baselines3.her.her_replay_buffer import HerReplayBuffer
+        model.replay_buffer = HerReplayBuffer(
+            buffer_size=model.buffer_size,
+            observation_space=model.observation_space,
+            action_space=model.action_space,
+            env=train_env,
+            device=model.device,
+            n_envs=model.n_envs,
+            optimize_memory_usage=model.optimize_memory_usage,
+            handle_timeout_termination=getattr(model, "_handle_timeout_termination", True),
+            n_sampled_goal=replay_buffer_kwargs["n_sampled_goal"],
+            goal_selection_strategy=replay_buffer_kwargs["goal_selection_strategy"],
+        )
+        if hasattr(model.replay_buffer, "set_env"):
+            try:
+                model.replay_buffer.set_env(train_env)
+            except ValueError:
+                pass
+    elif USE_DRB:
+        # 纯DualReplayBuffer（无HER）
+        model.replay_buffer = DualReplayBuffer(
+            buffer_size=model.buffer_size,
+            observation_space=model.observation_space,
+            action_space=model.action_space,
+            device=model.device,
+            n_envs=model.n_envs,
+            optimize_memory_usage=model.optimize_memory_usage,
+            **dual_buffer_kwargs,
+        )
     else:
-        if not isinstance(model.replay_buffer, DualReplayBuffer):
-            model.replay_buffer = DualReplayBuffer(
-                buffer_size=model.buffer_size,
-                observation_space=model.observation_space,
-                action_space=model.action_space,
-                device=model.device,
-                n_envs=model.n_envs,
-                optimize_memory_usage=model.optimize_memory_usage,
-                **dual_buffer_kwargs,
-            )
+        # 标准ReplayBuffer（基线SAC）
+        model.replay_buffer = ReplayBuffer(
+            buffer_size=model.buffer_size,
+            observation_space=model.observation_space,
+            action_space=model.action_space,
+            device=model.device,
+            n_envs=model.n_envs,
+            optimize_memory_usage=model.optimize_memory_usage,
+        )
+    
+    # 如果是恢复训练，将 learning_starts 设为较小值，避免重复探索
+    if resume_path and os.path.isfile(resume_path):
+        # 设置为一个较小的值，例如1000步，让模型快速开始利用已训练的网络
+        model.learning_starts = 1000
+        logger.info(f"恢复训练模式：降低 learning_starts 至 {model.learning_starts} 步（网络权重已训练）")
+
+    if resume_path and os.path.isfile(resume_path):
+        model.num_timesteps = 0
 
     # 确保 HER 回放在采集完至少两轮向量 episode 后才开始训练，避免尚未写入完整 episode 时采样
     if USE_HER:
@@ -272,14 +353,27 @@ if __name__ == '__main__':
     # =========================
     # 回调
     # =========================
-    tensorboard_callback = TensorboardCallback()
-    metrics_callback = MetricsCallback(save_path=logs_dir, log_interval=100, verbose=1)
-    progress_callback = ProgressCallback(total_timesteps=total_ts, verbose=1)
+    # UnifiedMetricsCallback: 统一记录所有训练指标
+    # - 记录详细奖励分解（distance/pose/event）到 TensorBoard
+    # - 保存训练历史到 JSON 文件
+    # - 显示训练进度
+    # - log_interval=30: 每30个完成的episode统计并记录到TensorBoard
+    # - save_freq=100: 每100个episode保存历史数据到JSON文件
+    unified_metrics_callback = UnifiedMetricsCallback(
+        save_path=logs_dir, 
+        log_interval=30,
+        save_freq=100, 
+        verbose=1
+    )
+    
+    # CheckpointCallback: 定期保存检查点
     checkpoint_callback = CheckpointCallback(
         save_freq=ckpt_freq,
         save_path=checkpoints,
         name_prefix="fr5_model"
     )
+    
+    # EvalCallback: 定期评估模型性能
     eval_callback = EvalCallback(
         eval_env,
         best_model_save_path=models_dir,
@@ -290,16 +384,20 @@ if __name__ == '__main__':
         n_eval_episodes=20  # 训练期先少一点，加快外环迭代；收敛后可调到 50
     )
 
-    drb_schedule_callback = DRBScheduleCallback(total_timesteps=total_ts, verbose=1)
-    
-    callbacks = CallbackList([
-        metrics_callback,
-        progress_callback,
+    # 组合所有回调
+    callback_list = [
+        unified_metrics_callback,  # 统一的指标记录（替代了TensorboardCallback、MetricsCallback和ProgressCallback）
         checkpoint_callback,
         eval_callback,
-        tensorboard_callback,
-        drb_schedule_callback
-    ])
+    ]
+    
+    # 仅在使用DRB时添加DRB调度回调
+    if USE_DRB:
+        drb_schedule_callback = DRBScheduleCallback(total_timesteps=total_ts, verbose=1)
+        callback_list.append(drb_schedule_callback)
+        logger.info("已启用 DRB 自适应调度")
+    
+    callbacks = CallbackList(callback_list)
 
     # =========================
     # 日志输出
@@ -308,7 +406,18 @@ if __name__ == '__main__':
     logger.info(
         f"开始训练! 每个 episode {TIMESTEPS} 向量步 (≈{env_steps_per_episode} 步/环境), 共 {TOTAL_EPISODES} 个 episodes"
     )
-    logger.info("使用算法: Soft Actor-Critic (SAC)")
+    
+    # 显示算法配置
+    algo_config = "Soft Actor-Critic (SAC)"
+    if USE_HER and USE_DRB:
+        algo_config += " + HER + DualReplayBuffer"
+    elif USE_HER:
+        algo_config += " + HER"
+    elif USE_DRB:
+        algo_config += " + DualReplayBuffer"
+    else:
+        algo_config += " (基线)"
+    logger.info(f"使用算法: {algo_config}")
     logger.info(f"预计总训练步数: {total_ts:,} 向量步 (~{total_env_steps:,} 步/环境)")
     logger.info(f"模型保存目录: {models_dir}")
     logger.info(f"日志保存目录: {logs_dir}")
@@ -336,8 +445,14 @@ if __name__ == '__main__':
         model.save(ep_model_path)
         logger.info(f"************** episode {episode} saved to {ep_model_path} **************")
 
-    logger.info("\n训练完成!")
+    # 训练完成总结
+    logger.info(f"\n{'='*60}")
+    logger.info("训练完成!")
+    logger.info(f"{'='*60}")
     logger.info(f"最终模型已保存到: {models_dir}")
     logger.info(f"训练历史与日志见: {logs_dir}")
-    logger.info(f"\n可用如下命令绘制训练曲线:")
-    logger.info(f"python FR_Gym/plot_training_results.py --logs-dir {logs_dir}")
+    logger.info(f"检查点保存目录: {checkpoints}")
+    logger.info(f"\n查看训练曲线:")
+    logger.info(f"  方法1: tensorboard --logdir {logs_dir}")
+    logger.info(f"  方法2: python FR_Gym/plot_training_results.py --history {logs_dir}/training_history.json")
+    logger.info(f"{'='*60}\n")

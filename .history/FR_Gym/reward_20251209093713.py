@@ -1,0 +1,163 @@
+# reward.py
+"""
+到达任务（Reach Task）奖励模块
+
+任务目标：控制机械臂末端执行器到达目标物体位置
+成功条件：夹爪中心与目标物体距离小于1cm
+"""
+from dataclasses import dataclass
+from typing import Any, Dict, Optional
+
+import numpy as np
+
+
+@dataclass
+class RewardCfg:
+    """到达任务奖励配置（进度奖励版）
+    
+    核心思想：
+    1. 只奖励距离减少（进步），不奖励停留
+    2. 接近奖励仅在首次进入时给予，避免徘徊刷分
+    3. 成功奖励远大于其他奖励之和，明确优化目标
+    """
+    
+    # 距离减少奖励：奖励让距离变小的行为
+    # 每减少1cm距离，获得+1分奖励
+    w_distance_reduction: float = 100.0  # 距离减少权重（100 = 1cm减少获得1分）
+    
+    # 接近奖励阈值和奖励值（分层递进，仅首次进入时给予）
+    proximity_threshold_1: float = 0.05  # 5cm
+    proximity_bonus_1: float = 5.0       # 首次进入5cm区域
+    proximity_threshold_2: float = 0.03  # 3cm
+    proximity_bonus_2: float = 10.0      # 首次进入3cm区域
+    proximity_threshold_3: float = 0.02  # 2cm
+    proximity_bonus_3: float = 20.0      # 首次进入2cm区域（接近成功阈值）
+
+    # 成功奖励（远大于所有其他奖励之和）
+    bonus_success: float = 1000         # 成功奖励，确保成功策略占主导
+
+    # 惩罚项
+    penalty_collision: float = -100.0    # 碰撞惩罚
+    penalty_time: float = -0.2           # 时间惩罚（每步-0.2，鼓励高效完成）
+    penalty_distance_increase: float = -2.0  # 距离增大惩罚系数
+
+    # 成功阈值
+    reach_success_threshold: float = 0.02  # 2cm判定成功
+
+
+class RewardShaper:
+    """
+    到达任务奖励计算器（进度奖励版）
+    
+    奖励结构：r = r_distance + r_proximity + r_collision + r_time + r_success
+    - r_distance: 距离减少奖励（只奖励进步，减少1cm=+1分，增大有惩罚）
+    - r_proximity: 分层接近奖励（仅首次进入时给予，避免徘徊刷分）
+    - r_collision: 碰撞惩罚（-100）
+    - r_time: 时间惩罚（-0.2/step，鼓励快速完成）
+    - r_success: 成功奖励（+1000）
+    
+    典型奖励范围：
+    - 成功策略（150步）：
+      距离减少(0.5→0.01m) = +49
+      接近奖励(首次进入) = +35
+      时间惩罚(150步) = -30
+      成功奖励 = +1000
+      总计 ≈ +1,054分 ✅
+    
+    - 徘徊策略（300步）：
+      靠近到0.03m = +47
+      首次进入奖励 = +15
+      徘徊无进步(200步) = 0
+      时间惩罚(300步) = -60
+      总计 ≈ +2分 ❌
+    """
+    def __init__(self, cfg: Optional[RewardCfg] = None, dt: float = 0.04):
+        self.cfg = cfg or RewardCfg()
+        self.dt = float(dt)
+        # 内部状态（跨步）
+        self._prev_distance: Optional[float] = None  # 记录上一步的距离
+        self._entered_zones: set = set()  # 记录已进入的接近区域
+
+    def reset(self):
+        self._prev_distance = None
+        self._entered_zones.clear()
+
+    def compute(
+        self,
+        diagnostics: Dict[str, Any],
+        step_idx: int = 0,
+        return_components: bool = False,
+    ):
+        cfg = self.cfg
+
+        # ------- 取诊断量 -------
+        dist = float(diagnostics.get("ee_target_distance", 0.0))  # 末端执行器→目标距离
+        is_success = bool(diagnostics.get("is_success", False))
+
+        # 1）真正危险的碰撞：桌子 / 传送带 / 自碰
+        hard_collision = bool(
+            diagnostics.get("conveyor_collision", False)
+            or diagnostics.get("table_collision", False)
+            or diagnostics.get("self_collision", False)
+        )           
+
+        # 2）和目标物体的接触：不再算灾难事件
+        target_collision = bool(diagnostics.get("target_collision", False))
+
+
+        # ------- 1) Dense 距离奖励（指数衰减，更平滑）-------
+        # 使用指数函数：r = w * exp(-k * d) - baseline
+        # 距离0m → +3分，距离0.1m → +1.8分，距离0.5m → -0.2分
+        r_dense = cfg.w_dis * np.exp(-cfg.distance_scale * dist) - 1.0
+
+        # ------- 2) 接近奖励（分层递进）-------
+        r_proximity = 0.0
+        if dist < cfg.proximity_threshold_1:  # 5cm
+            r_proximity = cfg.proximity_bonus_1
+        if dist < cfg.proximity_threshold_2:  # 4cm
+            r_proximity = cfg.proximity_bonus_2
+        if dist < cfg.proximity_threshold_3:  # 3cm
+            r_proximity = cfg.proximity_bonus_3
+        if dist < cfg.proximity_threshold_4:  # 2cm
+            r_proximity = cfg.proximity_bonus_4
+
+        # ------- 3) 速度平滑奖励 -------
+        r_smooth = 0.0
+        ee_pos = diagnostics.get("ee_position")
+        if ee_pos is not None:
+            ee_pos = np.asarray(ee_pos, dtype=float)
+            if self._prev_ee_pos is not None:
+                vel = np.linalg.norm(ee_pos - self._prev_ee_pos) / max(self.dt, 1e-3)
+                acc = abs(vel - self._prev_ee_vel) / max(self.dt, 1e-3)
+                r_smooth = cfg.bonus_velocity_smooth * (1.0 / (1.0 + acc))
+                self._prev_ee_vel = vel
+            self._prev_ee_pos = ee_pos
+
+        # ------- 4) 碰撞惩罚 -------
+        if hard_collision:
+            r_collision = cfg.penalty_collision      # 例如 -50
+        elif target_collision:
+            # 和目标接触不给大罚，先设成 -2，有需要再微调
+            r_collision = -20
+        else:
+            r_collision = 0
+        # ------- 5) 时间惩罚 -------
+        r_time = cfg.penalty_time
+
+        # ------- 6) 成功奖励 -------
+        r_success = cfg.bonus_success if is_success else 0.0
+
+        total_reward = r_dense + r_proximity + r_smooth + r_collision + r_time + r_success
+
+        if not return_components:
+            return float(total_reward)
+
+        components = {
+            "dense": float(r_dense),
+            "proximity": float(r_proximity),
+            "smooth": float(r_smooth),
+            "collision": float(r_collision),
+            "time": float(r_time),
+            "success": float(r_success),
+        }
+        return float(total_reward), components

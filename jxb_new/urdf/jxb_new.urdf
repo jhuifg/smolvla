@@ -370,7 +370,7 @@
         rpy="0 0 0" />
       <geometry>
         <mesh
-          filename="package://jxb_new/meshes/wrist3_link.STL" />
+          filename="../meshes/wrist3_link_vhacd.obj" />
       </geometry>
     </collision>
   </link>

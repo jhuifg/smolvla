@@ -1,0 +1,30 @@
+SUMMARY.md      SmolVLA + FR5 集成总结
+QUICK_START.md      快速开始指南
+README_SmolVLA_FR5.md       详细使用文档
+ARCHITECTURE.md         系统架构说明
+FILE_LIST.md            文件清单
+
+
+文档导航
+新手: 读 SUMMARY.md 或 QUICK_START.md
+开发: 读 ARCHITECTURE.md 和源码
+部署: 读 README_SmolVLA_FR5.md
+
+LANGUAGE_INSTRUCTION_GUIDE.md           SmolVLA 使用说明
+FINAL_STATUS.md                 SmolVLA + FR5 集成完成状态
+
+CALLBACKS_README.md          回调函数说明
+
+
+conda activate /home/mortal/anaconda/yes/envs/smolvla
+
+
+1128-180842训练结果有成功率了，但比较小  个位数的成功率
+
+配置说明.md  修改为到达任务后的各文件配置说明
+
+快速启动.md  各模式快速启动说明
+训练模式对比.md  各训练模式对比说明
+train_baseline_sac.sh       基础 SAC 训练脚本
+
+奖励指标说明.md    解释为什么mean_reward是负的，ep_rew_mean是正的

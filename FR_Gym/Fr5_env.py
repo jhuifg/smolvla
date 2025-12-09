@@ -20,7 +20,11 @@ from reward import RewardCfg, RewardShaper  # 自定义奖励配置与奖励计�
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 class FR5_Env(gym.Env):
-    """Custom Environment that follows gym interface."""
+    """FR5 机械臂到达任务环境。
+    
+    任务目标：控制机械臂末端执行器到达目标物体位置。
+    成功条件：夹爪中心与目标物体距离小于1cm。
+    """
 
     metadata = {"render_modes": ["human"], "render_fps": 30}
 
@@ -30,7 +34,7 @@ class FR5_Env(gym.Env):
         seed=None,
         moving_target: bool = True,
         static_target_pos: float | None = None,
-        success_streak_threshold: int = 3,   # 判定为“成功”时，抬起高度连续满足条件的次数
+        success_streak_threshold: int = 1,   # 判定为“成功”时，抬起高度连续满足条件的次数
     ):
         super().__init__()
         self.np_random = None
@@ -107,7 +111,7 @@ class FR5_Env(gym.Env):
         self.conveyor_start_x = -0.5  # 流水线起点 X 坐标（1米长度）
         self.conveyor_end_x = 0.5    # 流水线终点 X 坐标（1米长度）
         self.current_conveyor_pos = self.conveyor_start_x  # 当前流水线上目标的位置
-        self.conveyor_y = 0.5  # 流水线固定Y坐标
+        self.conveyor_y = 0.65  # 流水线固定Y坐标
 
         # 真实传送带结构参数
         self.conveyor_width = 0.18          # 皮带宽度
@@ -142,6 +146,7 @@ class FR5_Env(gym.Env):
         self.conveyor_collision_penalty = 150.0         # 与传送带碰撞的惩罚值
         self.terminate_on_conveyor_collision = True         # 是否因碰撞传送带而终止
         self.table_collision = False                # 桌子碰撞状态
+        self.target_collision = False               # 目标物体碰撞状态
         self.self_collision = False                 # 自身碰撞状态
 
         # 目标历史缓存配置
@@ -380,7 +385,7 @@ class FR5_Env(gym.Env):
             self.belt_slat_offsets.append(offset)
 
         # 创建目标
-        self.target_height = 0.05  # 目标圆柱体高度
+        self.target_height = 0.07  # 目标圆柱体高度
         self.target_mass = 0.25    # 目标质量（kg），可根据实际物体调整
         collisionTargetId = self.p.createCollisionShape(
             shapeType=p.GEOM_CYLINDER,
@@ -487,7 +492,7 @@ class FR5_Env(gym.Env):
         hand_position = np.asarray(hand_state[4], dtype=np.float32)
         link6_position = np.asarray(link6_state[0], dtype=np.float32)
 
-        default_relative = np.array([-0.045, 0.045, 0.12], dtype=np.float32)     # 默认手心相对 link6 的位置偏移（沿 Z 轴正方向 15cm）
+        default_relative = np.array([-0.045, 0.045, 0.13], dtype=np.float32)     # 默认手心相对 link6 的位置偏移（沿 Z 轴正方向 15cm）
         reference_center = link6_position + hand_rotation.apply(default_relative)
         delta_world = reference_center - hand_position              # 世界坐标系下：参考点 - 手掌位置 = 偏移向量
         local_offset = hand_rotation.inv().apply(delta_world)
@@ -626,6 +631,12 @@ class FR5_Env(gym.Env):
                     break
 
         self.conveyor_collision = conveyor_collision
+
+    def update_table_and_target_collisions(self):
+        """更新机械臂与桌面/目标的碰撞状态。"""
+        self.table_collision = bool(self.p.getContactPoints(bodyA=self.fr5, bodyB=self.table))
+        target_contacts = self.p.getContactPoints(bodyA=self.fr5, bodyB=self.target)
+        self.target_collision = bool(target_contacts)
 
     def step(self, action):
         '''step'''
@@ -803,26 +814,39 @@ class FR5_Env(gym.Env):
 
         # ------- 更新碰撞状态 -------
         self.update_conveyor_collision_state()
+        self.update_table_and_target_collisions()
 
-        # ------- 到达任务：根据末端执行器位置与目标位置的距离给奖励 -------
+        # ------- 到达任务：成功 & 终止判定（仍在 Env 内定义任务逻辑） -------
         ee_position = self._get_gripper_center_position()
         dist = float(np.linalg.norm(ee_position - self.target_position))
 
-        # 基本 reward：负距离（越近越大）
-        reach_reward = -dist
+        # 碰撞状态：由前面的 update_* 已经更新好
+        collision_happened = (
+            self.conveyor_collision
+            or getattr(self, "table_collision", False)
+            or getattr(self, "self_collision", False)
+        )
 
-        # 碰撞惩罚（可选）
-        collision_penalty = 0.0
-        if self.conveyor_collision or getattr(self, "table_collision", False) or getattr(self, "self_collision", False):
-            collision_penalty = -5.0
+        # 目标碰撞单独记录，但不当成失败条件
+        soft_target_collision = bool(getattr(self, "target_collision", False))
 
-        self.reward = reach_reward + collision_penalty
+        # 成功阈值从 RewardCfg 里拿，避免 env 里再写一遍常数
+        reach_threshold = float(
+            getattr(self.reward_cfg, "reach_success_threshold", 0.01)
+        )
 
-        # ------- 成功 & 终止条件：距离小于某个阈值 -------
-        reach_threshold = 0.015  # 1.5cm 阈值
-        if dist < reach_threshold:
+        if collision_happened:
+            self.success = False
+            self.terminated = True
+        elif dist < reach_threshold:
             self.success = True
             self.terminated = True
+        else:
+            # 还没成功也没碰撞时，不修改 terminated，由后面的 time-limit 控制截断
+            self.success = False
+
+        # if self.step_num % 10 == 0:  # 可选：每 10 步打印一次，避免太多日志
+        #     print(f"[DEBUG] dist = {dist:.4f}, success = {self.success}")
 
         self._cycle_completed = cycle_completed
 
@@ -844,20 +868,51 @@ class FR5_Env(gym.Env):
                 self.truncated = True
                 info["TimeLimit.truncated"] = True
 
-        # info 里只保留一些常用诊断信息
+        # ------- 组装 diagnostics，并交给 RewardShaper 计算奖励 -------
         diagnostics = {
             "ee_position": ee_position.tolist(),
             "target_position": self.target_position.tolist(),
             "ee_target_distance": dist,
+            "reach_threshold": reach_threshold,
             "conveyor_collision": bool(self.conveyor_collision),
             "table_collision": bool(getattr(self, "table_collision", False)),
+            "target_collision": bool(getattr(self, "target_collision", False)),
             "self_collision": bool(getattr(self, "self_collision", False)),
+            "collision_happened": bool(collision_happened),
             "is_success": bool(self.success),
         }
+
+        # 奖励完全交给 RewardShaper（reward.py）定义
+        total_reward, reward_components = self.reward_shaper.compute(
+            diagnostics,
+            step_idx=self.step_num,
+            return_components=True,
+        )
+        self.reward = float(total_reward)
+
+        # ------- 填充 info：diagnostics + 各子项奖励（给 TensorBoardCallback 用） -------
         info.setdefault("diagnostics", {})
         info["diagnostics"].update(diagnostics)
         info.setdefault("is_success", bool(self.success))
+        info["collision_happened"] = bool(collision_happened)
+        if collision_happened:
+            info["termination_reason"] = "collision"
+        elif self.success:
+            info["termination_reason"] = "success"
         info["cycle_completed"] = cycle_completed
+
+        # 拆分奖励组件，便于 TensorBoard 可视化
+        # distance_reward: 距离相关奖励（dense + proximity）
+        # smooth_reward: 速度平滑奖励（减少抖动）
+        # success_reward: 成功奖励
+        distance_reward = reward_components["dense"] + reward_components["proximity"]
+        smooth_reward = reward_components["smooth"]
+        success_reward = reward_components["success"]
+
+        info["distance_reward"] = float(distance_reward)
+        info["smooth_reward"] = float(smooth_reward)  # 修正：原来错误命名为 pose_reward
+        info["success_reward"] = float(success_reward)
+        
 
         return self.observation, self.reward, self.terminated, self.truncated, info
 
@@ -887,10 +942,11 @@ class FR5_Env(gym.Env):
 
         self.reward_shaper.reset()
         self.table_collision = False
+        self.target_collision = False
         self.self_collision = False
 
         # 重新设置机械臂和夹爪的位置
-        arm_neutral_deg = [60, -60, -130, -150, -90, 90]      # 机械臂各关节的标定中立位置（单位：度）
+        arm_neutral_deg = [-104.5987542, -114.41967168762541, 122.72755971702233, -173.31973302707402, -110, -94]      # 机械臂各关节的标定中立位置（单位：度）
         # arm_neutral_deg =[ -49.45849125928217, -57.601209583849, -138.394013961943, -164.0052115563118,-49.45849125928217,0]
         neutral_arm = [x * math.pi / 180 for x in arm_neutral_deg]
         self._reset_joint_states(neutral_arm)
@@ -1215,23 +1271,6 @@ class FR5_Env(gym.Env):
         fraction = np.clip(fraction, 0.0, 1.0)
         return float(self.gripper_min_width + fraction * (self.gripper_max_width - self.gripper_min_width))
 
-    def _update_success_state(self, lift_height: float):
-        """
-        根据抬升高度更新“是否成功”的状态：
-        - 抬升高度超过阈值：连续成功帧数 +1
-        - 否则：连续成功帧数清零
-        - 连续成功帧数 ≥ 要求阈值 => 视为成功，并置 terminated=True
-        """
-        if self.success:
-            return
-        if lift_height >= self.reward_cfg.lift_success_height:
-            self.success_streak += 1
-        else:
-            self.success_streak = 0
-        # 当连续成功帧数累计到要求值时，标记整个任务成功并终止 episode
-        if self.success_streak >= self.success_required_streak:
-            self.success = True
-            self.terminated = True
 
 
     def render(self):
