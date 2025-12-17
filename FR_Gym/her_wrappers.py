@@ -31,18 +31,6 @@ except ImportError:  # pragma: no cover - fallback when run as script
     except ImportError:  # pragma: no cover - ultimate fallback
         RewardCfg = None
 
-if RewardCfg is not None:
-    _reward_cfg = RewardCfg()
-    LIFT_SUCCESS_DELTA = 0.02  # 到达任务固定值，仅用于奖励塑形
-    CLOSENESS_SCALE = float(getattr(_reward_cfg, "distance_scale", 5.0))  # 使用新的distance_scale
-    SUCCESS_BONUS = float(getattr(_reward_cfg, "bonus_success", 200.0))  # 使用bonus_success
-    STEP_COST = float(abs(getattr(_reward_cfg, "penalty_time", 0.1)))  # 使用新的penalty_time
-else:  # Reasonable fallbacks when reward config is unavailable
-    LIFT_SUCCESS_DELTA = 0.02
-    CLOSENESS_SCALE = 5.0
-    SUCCESS_BONUS = 200.0
-    STEP_COST = 0.1
-
 
 def _ensure_float32(array_like):  # 将输入转换为 float32 类型的数组
     arr = np.asarray(array_like, dtype=np.float32)  # 使用 np.asarray 转换并指定 dtype
@@ -68,15 +56,38 @@ class FR5GoalEnvWrapper(_GymGoalEnv):
         *,
         distance_threshold: float = 0.02,  # 对应 reward.py 的 reach_success_threshold
         lift_target: float | None = 0.0,   # 到达任务固定为0，不需要抬升
-        success_bonus: float = SUCCESS_BONUS,  # 对应 reward.py 的 bonus_success (200.0)
-        distance_scale: float = CLOSENESS_SCALE,  # 对应 reward.py 的 distance_scale (5.0)
+        success_bonus: float | None = None,  # None表示从reward.py自动读取
+        distance_scale: float | None = None,  # None表示从reward.py自动读取
         distance_temperature: float = 0.08,  # HER专用温度参数，控制奖励梯度
         lift_scale: float = 25.0,  # 到达任务不使用，保留兼容性
-        step_cost: float = STEP_COST,  # 对应 reward.py 的 abs(penalty_time) (0.1)
-        collision_penalty: float = -100.0, # 默认碰撞惩罚
+        step_cost: float | None = None,  # None表示从reward.py自动读取
+        collision_penalty: float | None = None,  # None表示从reward.py自动读取
     ) -> None:
         super().__init__()  # 初始化父类 GoalEnv
         self.env = env  # 保存被包装的原始环境
+
+        # 从 reward.py 读取默认值（如果参数为None）
+        if RewardCfg is not None:
+            cfg = RewardCfg()
+            # 使用提供的值，或从RewardCfg读取
+            if success_bonus is None:
+                success_bonus = float(getattr(cfg, "bonus_success", 5000.0))
+            if distance_scale is None:
+                distance_scale = float(getattr(cfg, "distance_scale", 5.0))
+            if step_cost is None:
+                step_cost = float(abs(getattr(cfg, "penalty_time", 0.1)))
+            if collision_penalty is None:
+                collision_penalty = float(getattr(cfg, "penalty_collision", -100.0))
+        else:
+            # RewardCfg导入失败时的后备默认值
+            if success_bonus is None:
+                success_bonus = 5000.0
+            if distance_scale is None:
+                distance_scale = 5.0
+            if step_cost is None:
+                step_cost = 0.1
+            if collision_penalty is None:
+                collision_penalty = -100.0
 
         self.distance_threshold = float(distance_threshold)  # 设定距离阈值并转为浮点数
         if lift_target is None:
@@ -87,13 +98,7 @@ class FR5GoalEnvWrapper(_GymGoalEnv):
         self.distance_temperature = float(max(distance_temperature, 1e-4))  # 设置距离软阈值（防止为零）
         self.lift_scale = float(lift_scale)  # 设置抬升奖励的缩放系数
         self.step_cost = float(step_cost)  # 设置每步代价
-        
-        # 尝试从 RewardCfg 获取碰撞惩罚，如果存在
-        if RewardCfg is not None:
-            cfg = RewardCfg()
-            self.collision_penalty = float(getattr(cfg, "penalty_collision", collision_penalty))
-        else:
-            self.collision_penalty = float(collision_penalty)
+        self.collision_penalty = float(collision_penalty)  # 设置碰撞惩罚
 
         # Achieved/desired goal is 2-dim: [distance, lift_height]
         goal_low = np.zeros(2, dtype=np.float32)  # 定义目标下界为零向量
@@ -179,64 +184,91 @@ class FR5GoalEnvWrapper(_GymGoalEnv):
         return self._wrap_observation(observation), info  # 返回包装后的观测与信息
 
     def step(self, action):
-        observation, original_reward, terminated, truncated, info = self.env.step(action)  # 获取底层环境的步进结果
-        wrapped_obs = self._wrap_observation(observation)  # 包装观测
-        achieved_goal = wrapped_obs["achieved_goal"]  # 提取实际目标
-        desired_goal = wrapped_obs["desired_goal"]  # 提取期望目标
-        her_reward = self.compute_reward(achieved_goal, desired_goal, info)  # 计算 HER 奖励
-        info = dict(info or {})  # 确保 info 为字典
-        info.setdefault("orig_reward", float(original_reward))  # 记录原始奖励
-        info.setdefault("her_reward", float(her_reward))  # 记录 HER 奖励
-        # ⚠️ 重要：返回her_reward而非original_reward，确保训练使用HER计算的奖励
-        return wrapped_obs, float(her_reward), terminated, truncated, info  # 使用HER奖励进行训练
+        observation, original_reward, terminated, truncated, info = self.env.step(action)
+        wrapped_obs = self._wrap_observation(observation)
+        achieved_goal = wrapped_obs["achieved_goal"]
+        desired_goal = wrapped_obs["desired_goal"]
+        her_reward = self.compute_reward(achieved_goal, desired_goal, info)
+    
+        # 确保info包含所有必要信息
+        info = dict(info or {})
+        info.setdefault("orig_reward", float(original_reward))
+        info.setdefault("her_reward", float(her_reward))
+    
+        # 如果原始info有diagnostics，确保传递
+        if "diagnostics" not in info and hasattr(self.env, "get_info_diagnostics"):
+            info["diagnostics"] = self.env.get_info_diagnostics()
+    
+        return wrapped_obs, float(her_reward), terminated, truncated, info
 
     def compute_reward(self, achieved_goal, desired_goal, info):
-        achieved_goal = np.asarray(achieved_goal, dtype=np.float32)  # 将实际目标转换为 float32 数组
-        desired_goal = np.asarray(desired_goal, dtype=np.float32)  # 将期望目标转换为 float32 数组
+        achieved_goal = np.asarray(achieved_goal, dtype=np.float32)
+        desired_goal = np.asarray(desired_goal, dtype=np.float32)
 
-        distance = achieved_goal[..., 0]  # 取得距离分量
-        # lift_height = achieved_goal[..., 1]  # 到达任务不使用抬升
-        target_distance = desired_goal[..., 0]  # 取得目标距离阈值
-        # target_lift = desired_goal[..., 1]  # 到达任务不使用抬升
+        distance = achieved_goal[..., 0]
+        target_distance = desired_goal[..., 0]
+        success = (distance <= target_distance)
 
-        success = (distance <= target_distance)  # 到达任务：仅距离决定成功
-
-        # 到达任务奖励：仅基于距离（HER简化版本）
-        # 注意：这是HER的简化奖励，与reward.py中的完整奖励不同
-        # reward.py: r = w_dis*exp(-k*d) - 1 + proximity + smooth + collision + time + success
-        # HER: r = distance_scale*exp(-d/temp) - 1 - step_cost + success_bonus
+        # 1) Dense距离奖励（与reward.py一致）
         dense_distance = self.distance_scale * (np.exp(-distance / self.distance_temperature) - 1.0)
-        # 移除抬升奖励，到达任务不需要抬起目标
-        # lift_bonus = self.lift_scale * np.maximum(0.0, lift_height - target_lift)
-        reward = dense_distance - self.step_cost  # 仅距离奖励和步成本
-        reward = np.where(success, reward + self.success_bonus, reward)  # 成功时加入成功奖励
+        reward = dense_distance - self.step_cost
+    
+        # 2) 分层接近奖励（与reward.py的proximity_bonus对应）
+        # 使用NumPy向量化操作处理批量数据
+        if RewardCfg is not None:
+            cfg = RewardCfg()
+            # 初始化proximity_bonus为0（支持标量和数组）
+            proximity_bonus = np.zeros_like(distance, dtype=np.float32)
+            
+            # 使用np.where进行向量化条件赋值（分层递进）
+            proximity_bonus = np.where(distance < getattr(cfg, "proximity_threshold_1", 0.05), 
+                                      getattr(cfg, "proximity_bonus_1", 5.0), 
+                                      proximity_bonus)
+            proximity_bonus = np.where(distance < getattr(cfg, "proximity_threshold_2", 0.04), 
+                                      getattr(cfg, "proximity_bonus_2", 10.0), 
+                                      proximity_bonus)
+            proximity_bonus = np.where(distance < getattr(cfg, "proximity_threshold_3", 0.03), 
+                                      getattr(cfg, "proximity_bonus_3", 20.0), 
+                                      proximity_bonus)
+            proximity_bonus = np.where(distance < getattr(cfg, "proximity_threshold_4", 0.02), 
+                                      getattr(cfg, "proximity_bonus_4", 40.0), 
+                                      proximity_bonus)
         
-        # 添加碰撞惩罚 (从 info 中提取)
+            reward = reward + proximity_bonus
+    
+        # 3) 成功奖励
+        reward = np.where(success, reward + self.success_bonus, reward)
+    
+        # 4) 碰撞惩罚（从info中提取）
+        # HER在批量计算时，info可能是list of dicts
         if info is not None:
-            # 统一处理为列表，适配 batch 计算
+            # 统一处理为列表
             infos = [info] if isinstance(info, dict) else info
             
-            # 创建碰撞掩码
-            collision_mask = []
-            for inf in infos:
-                is_collision = bool(
-                    inf.get("conveyor_collision", False) or 
-                    inf.get("table_collision", False) or 
-                    inf.get("self_collision", False)
+            # 创建碰撞掩码数组
+            is_scalar = (reward.ndim == 0)
+            batch_size = 1 if is_scalar else len(reward)
+            collision_mask = np.zeros(batch_size, dtype=bool)
+            
+            for i, inf in enumerate(infos[:batch_size]):
+                # 从diagnostics或直接从info中获取碰撞信息
+                diagnostics = inf.get("diagnostics", {})
+                collision_happened = bool(
+                    diagnostics.get("collision_happened", False) or
+                    diagnostics.get("conveyor_collision", False) or
+                    diagnostics.get("table_collision", False) or
+                    diagnostics.get("self_collision", False)
                 )
-                collision_mask.append(is_collision)
+                collision_mask[i] = collision_happened
             
-            collision_mask = np.array(collision_mask, dtype=bool)
-            # 确保 mask 形状与 reward 匹配 (处理可能的广播问题)
-            if collision_mask.shape != reward.shape:
-                 # 如果 reward 是 (batch,) 而 mask 是 (batch,)，通常没问题
-                 # 但如果 reward 是标量而 mask 是 (1,)，也没问题
-                 pass
-            
-            # 应用惩罚
-            reward = np.where(collision_mask, reward + self.collision_penalty, reward)
+            # 向量化应用碰撞惩罚
+            if is_scalar:
+                if collision_mask[0]:
+                    reward = reward + self.collision_penalty
+            else:
+                reward = np.where(collision_mask, reward + self.collision_penalty, reward)
 
-        return reward.astype(np.float32)  # 返回 float32 类型奖励
+        return reward.astype(np.float32)
 
     # ------------------------------------------------------------------
     # Attribute forwarding & utilities

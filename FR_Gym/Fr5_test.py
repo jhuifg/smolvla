@@ -22,19 +22,20 @@ from stable_baselines3 import SAC
 if __name__ == '__main__':
     args, kwargs = get_args()
 
-    # Path to the best model from the successful training run
-    # Using the absolute path to ensure it's found
-    model_path = os.path.join(project_root, "models/SAC/1209-124853/best_model.zip")
+    # Path to the model from training run 1215-183907
+    # This training used moving target (dynamic)
+    model_path = os.path.join(project_root, "models/SAC/1215-183907/best_model.zip")
 
     if not os.path.exists(model_path):
         print(f"Error: Model file not found at {model_path}")
-        # Try to find any model in that directory
+        # Try to find the latest model in that directory
         model_dir = os.path.dirname(model_path)
         if os.path.exists(model_dir):
             files = os.listdir(model_dir)
-            zip_files = [f for f in files if f.endswith('.zip')]
+            zip_files = sorted([f for f in files if f.endswith('.zip')])
             if zip_files:
-                model_path = os.path.join(model_dir, zip_files[0])
+                # Use the last model (最新的episode)
+                model_path = os.path.join(model_dir, zip_files[-1])
                 print(f"Falling back to found model: {model_path}")
             else:
                 print("No .zip models found in directory.")
@@ -45,9 +46,11 @@ if __name__ == '__main__':
 
     print(f"Loading model from: {model_path}")
 
-    # Create environment with GUI enabled for visualization
-    print("Initializing environment with GUI (Static Target)...")
-    env = FR5_Env(gui=True, moving_target=False)
+    # Create environment matching training configuration:
+    # - Moving target (moving_target=True, as used in training)
+    # - Dynamic conveyor belt with moving object
+    print("Initializing environment with GUI (Moving Target - Dynamic)...")
+    env = FR5_Env(gui=True, moving_target=True)
     env.reset()
 
     print("Loading SAC model...")

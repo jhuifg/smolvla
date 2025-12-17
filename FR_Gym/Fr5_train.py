@@ -6,6 +6,7 @@ import torch as th
 from dual_replay_buffer import DualReplayBuffer
 from her_dual_replay_buffer import HerDualReplayBuffer
 from her_wrappers import FR5GoalEnvWrapper
+from reward import RewardCfg  # 导入奖励配置以获取默认值
 
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'True'
 
@@ -26,6 +27,8 @@ from stable_baselines3.common.callbacks import (
 from stable_baselines3.common.buffers import ReplayBuffer  # 标准ReplayBuffer
 from drb_schedule_callback import DRBScheduleCallback
 from unified_metrics_callback import UnifiedMetricsCallback  # 统一的指标和进度回调
+from success_rate_early_stopping import SuccessRateEarlyStoppingCallback  # 成功率早停
+from learning_rate_schedule_callback import LearningRateScheduleCallback, PerformanceBasedLRScheduler  # 学习率调度
 from arguments import get_args
 from Fr5_env import FR5_Env
 
@@ -35,6 +38,9 @@ from Fr5_env import FR5_Env
 now = time.strftime('%m%d-%H%M%S', time.localtime())
 args, kwargs = get_args()
 
+# 读取 reward.py 中的默认配置
+reward_cfg = RewardCfg()
+
 models_dir = args.models_dir
 logs_dir = args.logs_dir
 checkpoints = args.checkpoints
@@ -43,7 +49,8 @@ USE_HER = bool(getattr(args, "use_her", False))
 USE_DRB = bool(getattr(args, "use_drb", False))  # 是否使用DualReplayBuffer
 her_goal_selection = getattr(args, "her_goal_selection", "future")
 her_n_sampled_goal = int(getattr(args, "her_n_sampled_goal", 4))
-her_distance_threshold = float(getattr(args, "her_distance_threshold", 0.02))  # 与reach_success_threshold一致
+# 从 reward.py 读取默认值，确保一致性
+her_distance_threshold = float(getattr(args, "her_distance_threshold", reward_cfg.reach_success_threshold))
 her_lift_target = float(getattr(args, "her_lift_target", 0.0))  # 到达任务不需要抬升
 resume_path = getattr(args, "resume_path", "") or getattr(args, "model_path", "")
 moving_target = bool(getattr(args, "moving_target", True))
@@ -80,14 +87,19 @@ def make_env(i, gui=False, log_each_env=True):
         else:
             env = Monitor(env, os.path.join(logs_dir, "eval_env.csv"))
         if USE_HER:
+            # FR5GoalEnvWrapper会自动从reward.py的RewardCfg读取所有参数
+            # 只需指定HER特有的参数即可
             env = FR5GoalEnvWrapper(
                 env,
-                distance_threshold=her_distance_threshold,
-                lift_target=her_lift_target,
-                success_bonus=5000.0,  # 与reward.py的bonus_success一致
-                distance_scale=5.0,    # 与reward.py的distance_scale一致
-                distance_temperature=0.08,  # 控制奖励梯度
-                step_cost=0.1,         # 与reward.py的penalty_time一致
+                distance_threshold=her_distance_threshold,  # 从命令行参数读取
+                lift_target=her_lift_target,  # 到达任务固定为0
+                # 以下参数会自动从RewardCfg读取，无需手动指定：
+                # - success_bonus: 从reward.py的bonus_success读取
+                # - distance_scale: 从reward.py的distance_scale读取
+                # - step_cost: 从reward.py的abs(penalty_time)读取
+                # - collision_penalty: 从reward.py的penalty_collision读取
+                # HER专用参数（不在reward.py中）：
+                distance_temperature=0.08,  # 控制HER奖励梯度，保持独立设置
             )
         # 不在 worker 里 render，避免多进程卡住/浪费算力
         # env.render()
@@ -345,10 +357,10 @@ if __name__ == '__main__':
 
     # —— 频率参数按并行环境修正 ——
     # SB3 在 VecEnv 下每次 step 会推进 num_envs 个 transition
-    eval_every_transitions = 100000
-    eval_freq = max(1, eval_every_transitions // num_train)  # 约每 100k transition 评估一次
+    eval_every_transitions = 500000  # 降低评估频率：50万步评估一次（约每104个episode）
+    eval_freq = max(1, eval_every_transitions // num_train)  # 约每 500k transition 评估一次
 
-    ckpt_every_transitions = 10_000
+    ckpt_every_transitions = 50_000  # 降低保存频率：5万步保存一次（约每10个episode）
     ckpt_freq = max(1, ckpt_every_transitions // num_train)
 
     # =========================
@@ -384,12 +396,52 @@ if __name__ == '__main__':
         render=False,
         n_eval_episodes=20  # 训练期先少一点，加快外环迭代；收敛后可调到 50
     )
+    
+    # SuccessRateEarlyStoppingCallback: 成功率早停
+    # 当成功率达到90%并稳定收敛时自动停止训练
+    # 修复: 使用与EvalCallback相同的检查频率，从训练日志读取成功率而非额外评估
+    early_stopping_callback = SuccessRateEarlyStoppingCallback(
+        target_success_rate=0.90,      # 目标成功率90%
+        convergence_window=10,         # 最近10次评估
+        convergence_std_threshold=0.05,  # 标准差<5%视为收敛
+        min_evaluations=20,            # 至少评估20次后才考虑早停
+        check_freq=eval_freq,          # 修复: 使用与EvalCallback相同的频率
+        eval_env=None,                 # 修复: 不提供eval_env，从训练日志读取
+        n_eval_episodes=10,            # 保留参数（虽然不会用到）
+        verbose=1
+    )
+    
+    # LearningRateScheduleCallback: 学习率调度
+    # 使用余弦退火策略平滑降低学习率，防止后期训练不稳定
+    lr_schedule_callback = LearningRateScheduleCallback(
+        initial_lr=3e-4,               # 初始学习率
+        final_lr=1e-5,                 # 最终学习率
+        total_timesteps=total_ts,      # 总训练步数
+        schedule_type='cosine',        # 余弦退火调度
+        warmup_steps=10_000,           # 预热步数
+        verbose=1
+    )
+    
+    # PerformanceBasedLRScheduler: 性能保护型学习率调度
+    # 检测性能下降并自动降低学习率，防止灾难性遗忘
+    performance_lr_scheduler = PerformanceBasedLRScheduler(
+        initial_lr=3e-4,               # 初始学习率
+        min_lr=1e-6,                   # 最小学习率
+        patience=3,                    # 容忍3次性能下降
+        reduction_factor=0.5,          # 每次降低50%
+        performance_threshold=0.2,     # 性能下降20%触发
+        check_freq=50_000,             # 每5万步检查一次
+        verbose=1
+    )
 
     # 组合所有回调
     callback_list = [
         unified_metrics_callback,  # 统一的指标记录（替代了TensorboardCallback、MetricsCallback和ProgressCallback）
         checkpoint_callback,
         eval_callback,
+        early_stopping_callback,   # 早停回调
+        lr_schedule_callback,      # 学习率调度
+        performance_lr_scheduler,  # 性能保护型学习率调度
     ]
     
     # 仅在使用DRB时添加DRB调度回调
@@ -397,6 +449,11 @@ if __name__ == '__main__':
         drb_schedule_callback = DRBScheduleCallback(total_timesteps=total_ts, verbose=1)
         callback_list.append(drb_schedule_callback)
         logger.info("已启用 DRB 自适应调度")
+    
+    logger.info("已启用成功率早停：目标90%成功率并收敛后自动停止训练")
+    logger.info("已启用学习率调度：余弦退火 + 性能保护双重机制")
+    logger.info(f"  - 余弦退火: {3e-4:.2e} → {1e-5:.2e} (总步数 {total_ts:,})")
+    logger.info(f"  - 性能保护: 检测到性能下降时自动降低学习率")
     
     callbacks = CallbackList(callback_list)
 

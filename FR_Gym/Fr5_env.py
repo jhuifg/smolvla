@@ -57,8 +57,6 @@ class FR5_Env(gym.Env):
         self.truncated = False              # 是否因为时间等原因被截断（TimeLimit）
         self.steps_in_cycle = 0             # 当前周期内的步数计数器
 
-        self.max_episode_steps = 300
-
         # 奖励塑形器配置
         self.reward_cfg = RewardCfg()
         step_dt = self.pyb_time_step * max(1, self.simulation_substeps)
@@ -132,6 +130,16 @@ class FR5_Env(gym.Env):
             ))
         )
 
+        # 根据目标模式动态设置 max_episode_steps:
+        # - 移动目标: 需要完整传送带周期让目标从起点到终点
+        # - 静态目标: 使用较短的固定值
+        if self.moving_target:
+            self.max_episode_steps = self.steps_per_cycle
+            logger.info(f"移动目标模式: max_episode_steps = {self.max_episode_steps} (传送带完整周期)")
+        else:
+            self.max_episode_steps = 300
+            logger.info(f"静态目标模式: max_episode_steps = {self.max_episode_steps}")
+
         # 运行时状态缓存
         self.conveyor_height = self.conveyor_thickness  # 将在 init_env 中重算
         self.roller_angle = 0.0         # 滚筒当前旋转角度
@@ -169,7 +177,16 @@ class FR5_Env(gym.Env):
         high_action = np.full(action_dim, 1.0, dtype=np.float32)            # 每个维度最大值 +1
         self.action_space = spaces.Box(low=low_action, high=high_action, dtype=np.float32)
 
-        self.observation_dim = 13 + self.history_length * 6             # 观测维度：13 + 目标历史位置(3*history_length) + 目标历史速度(3*history_length)
+        # 动态计算观测维度：静态环境不需要目标历史信息
+        # 基础维度：夹爪中心位置(3) + 关节角度(6) + 目标位置(3) = 12
+        # 注意：到达任务不需要夹爪开合信息，夹爪由环境自动控制
+        if self.moving_target:
+            # 动态环境：需要目标历史位置和速度来预测运动轨迹
+            self.observation_dim = 12 + self.history_length * 6  # 12 + 位置历史(3*5) + 速度历史(3*5) = 42
+        else:
+            # 静态环境：目标静止，不需要历史信息
+            self.observation_dim = 12  # 仅包含当前状态
+        
         self.observation_shape = (1, self.observation_dim)              # 观测形状
         self.observation_space = spaces.Box(                    
             low=0.0, high=1.0,
@@ -861,7 +878,7 @@ class FR5_Env(gym.Env):
         # 计算 observation
         self.get_observation()
 
-        # 步数 & 截断控制（沿用原来的 TimeLimit 逻辑）
+        # 步数 & 截断控制
         self.step_num += 1
         self.steps_in_cycle = getattr(self, "steps_in_cycle", 0) + 1
         if cycle_completed:
@@ -871,10 +888,25 @@ class FR5_Env(gym.Env):
             self._cycle_completed = False
 
         self.episode_steps = getattr(self, "episode_steps", 0) + 1
-        if not self._cycle_completed and not self.terminated:
-            if self.episode_steps >= self.max_episode_steps:
-                self.truncated = True
-                info["TimeLimit.truncated"] = True
+        
+        # 截断逻辑:
+        # - 移动目标: 完成完整周期时截断，触发reset（目标回起点，机械臂也回初始位置）
+        # - 静态目标: 超过步数限制才截断
+        # - 碰撞或成功: 已设置terminated,不需要截断
+        if not self.terminated:
+            if self.moving_target:
+                # 移动目标模式: 目标完成完整周期时截断episode
+                if self._cycle_completed:
+                    # 设置truncated=True，触发episode结束和reset
+                    # 这样下一个episode开始时，目标和机械臂都会回到初始位置
+                    self.truncated = True
+                    info["cycle_completed"] = True
+                    info["TimeLimit.truncated"] = True
+            else:
+                # 静态目标模式: 使用步数限制
+                if self.episode_steps >= self.max_episode_steps:
+                    self.truncated = True
+                    info["TimeLimit.truncated"] = True
 
         # ------- 组装 diagnostics，并交给 RewardShaper 计算奖励 -------
         diagnostics = {
@@ -1044,19 +1076,19 @@ class FR5_Env(gym.Env):
         # 夹爪欧拉角 gripper_orientation ∈ [-180, 180]，映射到 [0,1]
         obs_gripper_orientation = (np.array([gripper_orientation[0], gripper_orientation[1], gripper_orientation[2]], dtype=np.float32) + 180) / 360
 
-        # --------- 3. 根据夹爪当前张开程度，构造“开合程度”特征 --------
-        gripper_positions = [self.p.getJointState(self.fr5, idx)[0] for idx in self.gripper_joint_indices]
-        mean_gripper_position = float(np.mean(gripper_positions)) if gripper_positions else float(self.current_gripper_width)
-        # 夹爪开合行程：最大宽度 - 最小宽度
-        opening_span = self.gripper_max_width - self.gripper_min_width
-        if opening_span <= 1e-6:
-            pos_norm = 0.0
-        else:
-            pos_norm = (mean_gripper_position - self.gripper_min_width) / opening_span
-        pos_norm = float(np.clip(pos_norm, 0.0, 1.0))    # 0=张开, 1=闭合
-
-        open_fraction = 1.0 - pos_norm                   # ✅ 1=张开, 0=闭合
-        obs_gripper_open = np.array([open_fraction], dtype=np.float32)
+        # --------- 3. 夹爪开合信息（到达任务不需要，已注释） ---------
+        # 注意：到达任务不需要夹爪开合信息，夹爪由环境根据距离自动控制
+        # gripper_is_closed = 0.0
+        # if self.gripper_joint_indices:
+        #     positions = [self.p.getJointState(self.fr5, idx)[0] for idx in self.gripper_joint_indices]
+        #     if positions:
+        #         gripper_mean_width = float(np.mean(positions))
+        #         gripper_range = self.gripper_max_width - self.gripper_min_width
+        #         if gripper_range > 1e-6:
+        #             gripper_is_closed = (gripper_mean_width - self.gripper_min_width) / gripper_range
+        #         else:
+        #             gripper_is_closed = 0.0
+        # obs_gripper_open = float(np.clip(gripper_is_closed, 0.0, 1.0))
         
         # --------- 4. 目标物体当前状态 + 历史轨迹特征 ---------
         self.target_position = np.array(self.p.getBasePositionAndOrientation(self.target)[0])
@@ -1067,30 +1099,38 @@ class FR5_Env(gym.Env):
         # Z归一化：假设范围[0.0, 0.2]映射到[0, 1]
         obs_target_position = self._normalize_target_position(self.target_position)
 
-        history_positions = []
-        history_velocities = []
-        if len(self.target_pos_history) < self.history_length:
-            current_pos = np.array(self.target_position, dtype=np.float32)
-            zero_velocity = np.zeros(3, dtype=np.float32)
-            while len(self.target_pos_history) < self.history_length:
-                self.target_pos_history.append(current_pos.copy())
-                self.target_vel_history.append(zero_velocity.copy())
+        # --------- 4. 拼接所有观测特征，得到最终观测向量 ---------
+        if self.moving_target:
+            # 动态环境：包含目标历史信息以预测运动轨迹
+            history_positions = []
+            history_velocities = []
+            if len(self.target_pos_history) < self.history_length:
+                current_pos = np.array(self.target_position, dtype=np.float32)
+                zero_velocity = np.zeros(3, dtype=np.float32)
+                while len(self.target_pos_history) < self.history_length:
+                    self.target_pos_history.append(current_pos.copy())
+                    self.target_vel_history.append(zero_velocity.copy())
 
-        for pos in self.target_pos_history:
-            history_positions.append(self._normalize_target_position(pos))
-        for vel in self.target_vel_history:
-            history_velocities.append(self._normalize_target_velocity(vel))
+            for pos in self.target_pos_history:
+                history_positions.append(self._normalize_target_position(pos))
+            for vel in self.target_vel_history:
+                history_velocities.append(self._normalize_target_velocity(vel))
 
-        history_features = np.concatenate(history_positions + history_velocities).astype(np.float32)
-
-        # --------- 5. 拼接所有观测特征，得到最终观测向量 ---------
-        observation_vector = np.concatenate((
-            obs_gripper_centre_pos,
-            obs_joint_angles,
-            obs_gripper_open,
-            obs_target_position,
-            history_features
-        ))
+            history_features = np.concatenate(history_positions + history_velocities).astype(np.float32)
+            
+            observation_vector = np.concatenate((
+                obs_gripper_centre_pos,
+                obs_joint_angles,
+                obs_target_position,
+                history_features
+            ))
+        else:
+            # 静态环境：仅包含当前状态，不包含历史信息
+            observation_vector = np.concatenate((
+                obs_gripper_centre_pos,
+                obs_joint_angles,
+                obs_target_position
+            ))
 
         flat_observation = observation_vector.astype(np.float32)
         self.observation = flat_observation.reshape(self.observation_shape)
@@ -1314,6 +1354,27 @@ class FR5_Env(gym.Env):
         np.random.seed(final_seed)
         self.seed_value = final_seed
         return [final_seed]
+    
+    def get_info_diagnostics(self):
+        """获取当前状态的诊断信息，用于HER包装器"""
+        ee_position = self._get_gripper_center_position()
+        dist = float(np.linalg.norm(ee_position - self.target_position))
+    
+        return {
+            "ee_position": ee_position.tolist(),
+            "target_position": self.target_position.tolist(),
+            "ee_target_distance": dist,
+            "conveyor_collision": bool(self.conveyor_collision),
+            "table_collision": bool(self.table_collision),
+            "target_collision": bool(self.target_collision),
+            "self_collision": bool(self.self_collision),
+            "collision_happened": bool(
+                self.conveyor_collision or 
+                self.table_collision or 
+                self.self_collision
+            ),
+            "is_success": bool(self.success),
+        }
 
 if __name__ == "__main__":
     from stable_baselines3.common.env_checker import check_env 

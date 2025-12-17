@@ -37,3 +37,6 @@ train_baseline_sac.sh       基础 SAC 训练脚本
 run_vhacd.py    网格简化脚本，使用 VHACD 算法对 3D 模型进行简化处理
 visualize_mesh.py   3D 模型可视化脚本，使用 PyBullet 显示生成的网格模型
 jxb_new.urdf   373行  修改 wrist3_link 的 mesh 为简化后的模型
+
+学习率调度说明.md   解释学习率调度器的使用和配置
+test_lr_scheduler.py   学习率调度器测试脚本，验证学习率调度器的功能和效果

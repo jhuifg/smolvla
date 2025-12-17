@@ -1,0 +1,11 @@
+python FR_Gym/Fr5_train.py
+
+python FR_Gym/Fr5_train.py --use_her
+
+python FR_Gym/Fr5_train.py --resume_path models/SAC/1107-165814/best_model.zip --use_her
+
+python FR_Gym/Fr5_train.py --static-target --use_her
+python FR_Gym/Fr5_train.py --static-target --use_her --resume_path models/SAC/1111-211334/best_model.zip
+
+--static-target-pos 0.2     静态模式下指定位置
+python FR_Gym/Fr5_train.py --static-target --static-target-pos 0.0
